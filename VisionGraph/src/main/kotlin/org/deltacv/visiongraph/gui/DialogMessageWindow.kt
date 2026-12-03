@@ -25,10 +25,9 @@ import imgui.type.ImString
 import org.deltacv.visiongraph.gui.font.Font
 import org.deltacv.visiongraph.gui.util.ImGuiEx
 import org.deltacv.visiongraph.id.Misc
+import org.deltacv.visiongraph.platform.PlatformWindow
 import org.deltacv.visiongraph.util.flags
 import org.deltacv.mai18n.tr
-import java.awt.Toolkit
-import java.awt.datatransfer.StringSelection
 import kotlin.getValue
 
 class DialogMessageWindow(
@@ -36,7 +35,8 @@ class DialogMessageWindow(
     title: String = "mis_message",
     val textArea: String? = null,
     val font: Font? = null,
-    override val modal: ModalMode = ModalMode.Modal()
+    override val modal: ModalMode = ModalMode.Modal(),
+    val platformWindow: PlatformWindow? = null
 ): Window() {
 
     override var title = tr(title)
@@ -94,9 +94,7 @@ class DialogMessageWindow(
             ImGui.sameLine()
 
             if(ImGui.button(tr("mis_copytext"))) {
-                Toolkit.getDefaultToolkit().systemClipboard.setContents(
-                    StringSelection(textArea), null
-                )
+                platformWindow?.setClipboardText(textArea) ?: ImGui.setClipboardText(textArea)
             }
         }
 

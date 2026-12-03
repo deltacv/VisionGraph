@@ -16,6 +16,8 @@ include 'Shared'
 include 'VisionBenchPlugin'
 
 include 'LwjglPlatform'
-include 'LwjglPlatform:Standalone'
+include 'DesktopPlatform'
+include 'DesktopPlatform:Standalone'
+include 'BrowserPlatform'
 
 include 'AnnotationProcessor'

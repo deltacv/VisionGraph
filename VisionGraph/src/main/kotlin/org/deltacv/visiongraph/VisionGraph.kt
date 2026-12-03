@@ -188,27 +188,24 @@ class VisionGraph(
         }
     }
 
+    private var fontGlyphRanges: ShortArray? = null
+
     private fun initFonts() {
         val rangesBuilder = ImFontGlyphRangesBuilder().apply {
             addRanges(ImGui.getIO().fonts.glyphRangesDefault)
             addRanges(FontAwesomeIcons._IconRange)
         }
         val ranges = rangesBuilder.buildRanges()
+        fontGlyphRanges = ranges
 
-        defaultFont = font("calcutta", "/fonts/Calcutta-SemiBold.otf", 20f)
-        font("calcutta-big", "/fonts/Calcutta-SemiBold.otf", 28f)
-
-        font("jetbrains-mono", "/fonts/JetBrainsMono-Regular.ttf", 20f, ranges)
-        font("jetbrains-mono-big", "/fonts/JetBrainsMono-Regular.ttf", 28f)
-
-        fontManager.makeDefaultFont(20) // "default-20"
-        fontManager.makeDefaultFont(12) // "default-12"
+        defaultFont = font("calcutta", "/fonts/Calcutta-SemiBold.otf", bakedSize = 28f, defaultSize = 20f)
+        font("jetbrains-mono", "/fonts/JetBrainsMono-Regular.ttf", bakedSize = 28f, defaultSize = 20f, ranges = ranges)
+        fontManager.makeDefaultFont(bakedSize = 20, defaultSize = 20f)
 
         // Pass the ranges to the icon fonts so FontAwesome glyphs are available
-        font("font-awesome", "/fonts/icons/FontAwesome6-Free-Solid-900.otf", 16f, ranges)
-        font("font-awesome-big", "/fonts/icons/FontAwesome6-Free-Solid-900.otf", 52f, ranges)
-        font("font-awesome-brands", "/fonts/icons/FontAwesome6-Brands-Regular-400.otf", 16f, ranges)
-        font("font-awesome-brands-big", "/fonts/icons/FontAwesome6-Brands-Regular-400.otf", 80f, ranges)
+        font("font-awesome", "/fonts/icons/FontAwesome6-Free-Solid-900.otf", bakedSize = 52f, defaultSize = 16f, ranges = ranges)
+        font("font-awesome-brands", "/fonts/icons/FontAwesome6-Brands-Regular-400.otf", bakedSize = 80f, defaultSize = 16f, ranges = ranges)
+        ImGui.getIO().fonts.build()
     }
 
     private fun initUI() {
@@ -316,6 +313,11 @@ class VisionGraph(
     }
 
     /** Helper to simplify font creation */
-    private fun font(name: String, path: String, size: Float, ranges: ShortArray? = null) =
-        fontManager.makeFont(name, path, defaultFontConfig(size), ranges)
+    private fun font(
+        name: String,
+        path: String,
+        bakedSize: Float,
+        defaultSize: Float = bakedSize,
+        ranges: ShortArray? = null
+    ) = fontManager.makeFont(name, path, defaultFontConfig(bakedSize), ranges, defaultSize)
 }

@@ -52,7 +52,7 @@ class InputSourceWindow(
     private var initialPosition: ImVec2? = null
 
     private val fontAwesome = Font.find("font-awesome")
-    private val fontAwesomeBig = Font.find("font-awesome-big")
+    private val fontAwesomeBig = Font.find("font-awesome", 52f)
 
     init {
         client.sendMessage(GetInputSourcesMessage().onResponseWith<InputSourcesListResponse> {

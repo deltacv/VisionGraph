@@ -15,9 +15,9 @@ class NodeListButton(
     val nodeList: NodeList,
 ) : ButtonWindow(
     buttonText = FontAwesomeIcons.Plus,
-    buttonFont = Font.find("font-awesome-big"),
+    buttonFont = Font.find("font-awesome", 52f),
     buttonTooltip = "mis_nodeslist_open",
-    buttonTooltipFont = Font.find("calcutta-big")
+    buttonTooltipFont = Font.find("calcutta", 28f)
 ) {
     init {
         onClick {
@@ -39,7 +39,7 @@ class NodeListButton(
 
 class OptionsButtonWindow(private val options: Map<String, Option>) : ButtonWindow(
     FontAwesomeIcons.Gear,
-    Font.find("font-awesome-big")
+    Font.find("font-awesome", 52f)
 ) {
     init {
         onClick {
@@ -53,7 +53,7 @@ class SourceCodeExportButtonWindow(
     private val visionGraph: VisionGraph
 ) : ButtonWindow(
     FontAwesomeIcons.Code,
-    Font.find("font-awesome-big")
+    Font.find("font-awesome", 52f)
 ) {
     init {
         onClick {
@@ -66,12 +66,12 @@ class PlayButtonWindow(
     private val visionGraph: VisionGraph,
 ) : ButtonWindow(
     FontAwesomeIcons.Play,
-    Font.find("font-awesome-big")
+    Font.find("font-awesome", 52f)
 ) {
     init {
         onClick {
             if(visionGraph.engineClient.bridge is NoOpPaperVisionEngineBridge) {
-                ToastWindow("err_noop_engine", font = Font.find("calcutta-big")).enable()
+                ToastWindow("err_noop_engine", font = Font.find("calcutta", 28f)).enable()
             } else {
                 if (!visionGraph.previzManager.previzRunning) {
                     visionGraph.startPrevizWithEngine()

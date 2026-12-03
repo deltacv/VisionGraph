@@ -21,12 +21,12 @@ package org.deltacv.visiongraph.editor.modal
 import imgui.ImGui
 import imgui.ImVec2
 import imgui.flag.ImGuiWindowFlags
-import org.deltacv.mai18n.tr
-import org.deltacv.visiongraph.gui.Window
 import org.deltacv.visiongraph.editor.NodeEditor
 import org.deltacv.visiongraph.editor.menu.GuidedTourWindow
+import org.deltacv.visiongraph.gui.Window
+import org.deltacv.visiongraph.gui.compose.dsl.immediateCompose
+import org.deltacv.visiongraph.gui.compose.property.type.Text
 import org.deltacv.visiongraph.gui.font.Font
-import org.deltacv.visiongraph.gui.util.ImGuiEx
 import org.deltacv.visiongraph.io.resourceToString
 import org.deltacv.visiongraph.util.event.PaperEventHandler
 import org.deltacv.visiongraph.util.flags
@@ -41,18 +41,16 @@ class IntroModalWindow(
         ImGuiWindowFlags.NoResize,
         ImGuiWindowFlags.AlwaysAutoResize,
         ImGuiWindowFlags.NoMove,
-        ImGuiWindowFlags.NoCollapse,
-        ImGuiWindowFlags.HorizontalScrollbar
+        ImGuiWindowFlags.NoCollapse
     )
 
-    private val imguiFont = Font.find("default-12")
-    private val monoFont = Font.find("jetbrains-mono-big")
+    private val imguiFont = Font.find("default", 20f)
+    private val monoFont = Font.find("jetbrains-mono", 28f)
+    private val titleFont = Font.find("calcutta", 28f)
 
     override val modal = ModalMode.Modal(closeOnOutsideClick = false)
 
     val onDontShowAgain = PaperEventHandler("IntroModalWindow-OnDontShowAgain")
-
-    private var isFirstDraw = true
 
     private var choosingLanguage = chooseLanguage
 
@@ -61,108 +59,100 @@ class IntroModalWindow(
         val iconLogo = resourceToString("/ico/ico_ezv_logo.txt")
     }
 
-    override fun drawContents() {
-        if(choosingLanguage) {
-            monoFont.push()
+    override fun nextWindowSizeConstraints() = responsiveSizeConstraints(
+        preferredMaxWidth = 820f,
+        minWidth = 300f,
+        widthFraction = 0.90f,
+        heightFraction = 0.90f
+    )
 
-            ImGui.newLine()
+    private fun measureTextWidth(text: String, font: Font, fontSize: Float = font.size): Float {
+        return font.use(fontSize) {
+            ImGui.calcTextSize(text).x
+        }
+    }
 
-            val lines = tr("mis_welcomelanguage").split("\n")
-            for(line in lines) {
-                ImGuiEx.centeredText(line)
-            }
-
-            var width = 0f
-            width += ImGui.calcTextSize(tr("lan_en")).x
-            width += ImGui.getStyle().itemSpacing.x + 30f
-            width += ImGui.calcTextSize(tr("lan_es")).x
-
-            val alignment = ImGuiEx.alignForWidth(width, 0.5f)
-
-            if(ImGui.button(tr("lan_en"))) {
-                nodeEditor.visionGraph.changeLanguage("en")
-                choosingLanguage = false
-            }
-
-            ImGui.sameLine(alignment + 30f + ImGui.calcTextSize(tr("lan_en")).x)
-
-            if(ImGui.button(tr("lan_es"))) {
-                nodeEditor.visionGraph.changeLanguage("es")
-                choosingLanguage = false
-            }
-
-            nodeEditor.visionGraph.config.save(
-                nodeEditor.visionGraph.config.data.copy(
-                    lang = nodeEditor.visionGraph.currentLanguage.lang,
-                    shouldAskForLang = false
-                )
+    private fun saveLanguageSelection(lang: String) {
+        nodeEditor.visionGraph.changeLanguage(lang)
+        choosingLanguage = false
+        nodeEditor.visionGraph.config.save(
+            nodeEditor.visionGraph.config.data.copy(
+                lang = nodeEditor.visionGraph.currentLanguage.lang,
+                shouldAskForLang = false
             )
+        )
+    }
 
-            ImGui.popFont()
+    override fun drawContents() {
+        val (_, maxSize) = nextWindowSizeConstraints()
+        val composeWidth = (maxSize.x - ImGui.getStyle().windowPaddingX * 2f).coerceAtLeast(220f)
+        val composeSize = ImVec2(composeWidth, ImGui.getContentRegionAvail().y)
 
-            centerWindow()
-        } else {
-            ImGui.newLine()
-            ImGui.newLine()
+        immediateCompose(composeSize) {
+            val bodyFontSize = (availableWidth * 0.023f).coerceIn(14f, 18f)
+            val buttonFontSize = (availableWidth * 0.022f).coerceIn(14f, 17f)
 
-            imguiFont.push()
-            ImGuiEx.centeredText(icon)
-            ImGui.popFont()
+            if (choosingLanguage) {
+                spacer(height = 8f)
+                wrappedText(Text("mis_welcomelanguage", monoFont, bodyFontSize), alignment = 0.5)
+                spacer(height = 14f)
 
-            ImGui.newLine()
-            ImGui.newLine()
+                flowRow(alignment = 0.5, spacing = 12.0, lineSpacing = 8.0) {
+                    button(Text("lan_en", monoFont, buttonFontSize)) {
+                        saveLanguageSelection("en")
+                    }
+                    button(Text("lan_es", monoFont, buttonFontSize)) {
+                        saveLanguageSelection("es")
+                    }
+                }
+                spacer(height = 8f)
+            } else {
+                spacer(height = 8f)
 
-            monoFont.push()
+                val fullBannerBaseWidth = measureTextWidth(icon, imguiFont, imguiFont.size)
+                val fitBannerSize = (availableWidth * 0.94f / fullBannerBaseWidth) * imguiFont.size
 
-            ImGuiEx.centeredText("mis_welcome1")
-            ImGuiEx.centeredText("mis_welcome2")
-            ImGuiEx.centeredText("mis_welcome3")
-            ImGuiEx.centeredText("mis_welcome4")
+                if (fitBannerSize >= 7.0f) {
+                    alignedText(Text(icon, imguiFont, fitBannerSize.coerceAtMost(13.5f)), 0.5)
+                } else {
+                    val logoBaseWidth = measureTextWidth(iconLogo, imguiFont, imguiFont.size)
+                    val fitLogoSize = ((availableWidth * 0.55f / logoBaseWidth) * imguiFont.size).coerceIn(12f, 22f)
+                    if (measureTextWidth(iconLogo, imguiFont, fitLogoSize) <= availableWidth) {
+                        alignedText(Text(iconLogo, imguiFont, fitLogoSize), 0.5)
+                    } else {
+                        wrappedText(Text("VisionGraph", titleFont, (availableWidth * 0.08f).coerceIn(20f, 32f)), alignment = 0.5)
+                    }
+                }
 
-            ImGui.newLine()
+                spacer(height = 14f)
 
-            ImGuiEx.centeredText("mis_welcome5")
+                wrappedText(Text("mis_welcome1", monoFont, bodyFontSize), alignment = 0.5)
+                wrappedText(Text("mis_welcome2", monoFont, bodyFontSize), alignment = 0.5)
+                wrappedText(Text("mis_welcome3", monoFont, bodyFontSize), alignment = 0.5)
+                wrappedText(Text("mis_welcome4", monoFont, bodyFontSize), alignment = 0.5)
 
-            ImGui.newLine()
+                spacer(height = 10f)
 
-            var width = 0f
-            width += ImGui.calcTextSize(tr("mis_gotit")).x
-            width += ImGui.getStyle().itemSpacing.x
-            width += ImGui.calcTextSize(tr("mis_dontshow_again")).x
-            width += ImGui.getStyle().itemSpacing.x
-            width += ImGui.calcTextSize(tr("mis_guidedtour")).x
+                wrappedText(Text("mis_welcome5", monoFont, bodyFontSize), alignment = 0.5)
 
-            ImGuiEx.alignForWidth(width, 0.5f)
+                spacer(height = 14f)
 
-            if (ImGui.button(tr("mis_gotit"))) {
-                delete()
+                flowRow(alignment = 0.5, spacing = 10.0, lineSpacing = 8.0) {
+                    button(Text("mis_gotit", monoFont, buttonFontSize)) {
+                        delete()
+                    }
+                    button(Text("mis_dontshow_again", monoFont, buttonFontSize)) {
+                        onDontShowAgain.run()
+                        delete()
+                    }
+                    button(Text("mis_guidedtour", monoFont, buttonFontSize)) {
+                        GuidedTourWindow(nodeEditor).enable()
+                        delete()
+                    }
+                }
+
+                spacer(height = 6f)
             }
-
-            ImGui.sameLine()
-
-            if (ImGui.button(tr("mis_dontshow_again"))) {
-                onDontShowAgain.run()
-                delete()
-            }
-
-            ImGui.sameLine()
-
-            if (ImGui.button(tr("mis_guidedtour"))) {
-                GuidedTourWindow(nodeEditor).enable()
-                delete()
-            }
-
-            ImGui.popFont()
-
-            ImGui.sameLine()
-
-            centerWindow()
-
-            if (!isFirstDraw) {
-                size = ImVec2(ImGui.getMainViewport().sizeX * 0.6f, ImGui.getWindowSizeY())
-            }
-
-            isFirstDraw = false
         }
     }
 }

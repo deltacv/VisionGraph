@@ -20,7 +20,7 @@ data class AlignedRowItem(
             val size = child.measure()!!
 
             w += size.x
-            if (i != children.lastIndex) {
+            if (i != spatialChildren.lastIndex) {
                 w += spacing
             }
 
@@ -33,7 +33,7 @@ data class AlignedRowItem(
     override fun render() {
         val size = measure()
         val start = ImGui.getCursorScreenPos()
-        val offsetX = (parent.measure()!!.x - size.x) * alignment
+        val offsetX = ((parent.measure()!!.x - size.x) * alignment).coerceAtLeast(0.0)
 
         // Move to the start of the aligned row
         ImGui.setCursorPosX(ImGui.getCursorPosX() + offsetX.toFloat())
@@ -44,7 +44,7 @@ data class AlignedRowItem(
 
         for ((i, child) in spatialChildren.withIndex()) {
             child.render()
-            if (i < children.lastIndex) {
+            if (i < spatialChildren.lastIndex) {
                 ImGui.sameLine(0f, spacing.toFloat()) // Let ImGui handle the gap
             }
         }

@@ -40,7 +40,7 @@ class Headers(
 
     val keys = keyManager.keys
 
-    val headerFont = Font.find("calcutta-big")
+    val headerFont = Font.find("calcutta", 28f)
 
     override fun preDrawContents() {
         ImGui.setNextWindowPos(0f, 0f)

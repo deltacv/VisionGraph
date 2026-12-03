@@ -1,0 +1,29 @@
+plugins {
+    id 'org.jetbrains.kotlin.jvm'
+}
+
+apply from: '../../build.common.gradle'
+
+dependencies {
+    implementation project(":DesktopPlatform")
+
+    implementation "org.jetbrains.kotlin:kotlin-stdlib"
+
+    implementation "ch.qos.logback:logback-classic:$logback_classic_version"
+}
+
+tasks.register('runPv', JavaExec) {
+    dependsOn 'classes'
+    mainClass = 'org.deltacv.visiongraph.platform.lwjgl.AppMain'
+    classpath = sourceSets.main.runtimeClasspath
+
+    if (org.gradle.internal.os.OperatingSystem.current().isMacOsX()) {
+        jvmArgs += ['-XstartOnFirstThread', '-Djava.awt.headless=true']
+    }
+}
+
+tasks.withType(Jar) {
+    manifest {
+        attributes['Main-Class'] = 'org.deltacv.visiongraph.platform.lwjgl.AppMain'
+    }
+}

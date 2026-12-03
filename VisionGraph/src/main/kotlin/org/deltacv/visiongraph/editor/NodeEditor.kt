@@ -281,7 +281,7 @@ class NodeEditor(val visionGraph: VisionGraph, private val keyManager: KeyManage
         }
 
         options[FontAwesomeIcons.Book] = Option("mis_docs") {
-            ConfirmationModalWindow("mis_opendocs", font = Font.find("calcutta-big")).apply {
+            ConfirmationModalWindow("mis_opendocs", font = Font.find("calcutta", 28f)).apply {
                 onConfirm {
                     openPaperVisionDocs()
                 }

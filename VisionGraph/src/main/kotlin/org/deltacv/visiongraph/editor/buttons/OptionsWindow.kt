@@ -38,8 +38,8 @@ class OptionsWindow(
         ImGuiWindowFlags.NoCollapse
     )
 
-    val tooltipFont = Font.find("calcutta-big")
-    val fontAwesomeBig = Font.find("font-awesome-big")
+    val tooltipFont = Font.find("calcutta", 28f)
+    val fontAwesomeBig = Font.find("font-awesome", 52f)
 
     override val modal = ModalMode.Modal()
 

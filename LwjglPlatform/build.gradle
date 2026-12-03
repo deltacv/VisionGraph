@@ -11,15 +11,18 @@ dependencies {
 
     compileOnly "org.jetbrains.kotlin:kotlin-stdlib"
 
-    api "io.github.spair:imgui-java-app:$imgui_version"
+    api "io.github.spair:imgui-java-binding:$imgui_version"
+    api "io.github.spair:imgui-java-lwjgl3:$imgui_version"
 
-    implementation platform('org.lwjgl:lwjgl-bom:3.3.4')
-    implementation "org.lwjgl:lwjgl-stb"
-    implementation "org.lwjgl:lwjgl-nfd"
+    api platform('org.lwjgl:lwjgl-bom:3.3.4')
+    api "org.lwjgl:lwjgl"
+    api "org.lwjgl:lwjgl-opengl"
+    api "org.lwjgl:lwjgl-stb"
 
     ['natives-linux', 'natives-windows', 'natives-macos', 'natives-macos-arm64'].each {
-        implementation "org.lwjgl:lwjgl-stb::$it"
-        implementation "org.lwjgl:lwjgl-nfd::$it"
+        runtimeOnly "org.lwjgl:lwjgl::$it"
+        runtimeOnly "org.lwjgl:lwjgl-opengl::$it"
+        runtimeOnly "org.lwjgl:lwjgl-stb::$it"
     }
 
     implementation "org.slf4j:slf4j-api:$slf4j_version"

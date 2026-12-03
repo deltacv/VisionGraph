@@ -109,7 +109,8 @@ class CodeGenManager(val visionGraph: VisionGraph) {
                 message = "mis_codegen_error",
                 title = "win_codegen_error",
                 textArea = ex.stackTraceToString(),
-                font = Font.find("calcutta-big")
+                font = Font.find("calcutta", 28f),
+                platformWindow = visionGraph.window
             ).enable()
 
             logger.error("-- CodeGen #${codeGen.hashCodeString} FAILED due to ${if(ex is GenException) "gen" else "unknown"} exception --", ex)
@@ -142,7 +143,7 @@ class CodeGenManager(val visionGraph: VisionGraph) {
             tr("mis_codegen_errortoast")
         }
 
-        ToastWindow(toast, 5.0, font = Font.find("calcutta-big")).enable()
+        ToastWindow(toast, 5.0, font = Font.find("calcutta", 28f)).enable()
     }
 
 }

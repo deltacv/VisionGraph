@@ -32,7 +32,7 @@ class EmptyStateWindow(val editor: NodeEditor) : Window() {
 
     override fun drawContents() {
         immediateCompose {
-            val bigFont = Font.find("calcutta-big")
+            val bigFont = Font.find("calcutta", 28f)
 
             alignedText(Text("mis_nodeeditor_emptystate1", bigFont), 0.5)
             alignedText(Text("mis_nodeeditor_emptystate2", bigFont), 0.5)

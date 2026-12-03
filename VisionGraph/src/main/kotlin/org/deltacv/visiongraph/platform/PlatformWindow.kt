@@ -49,6 +49,14 @@ interface PlatformWindow {
     fun setCloseListener(listener: (() -> Boolean)?)
 
     fun saveFileDialog(content: ByteArray, defaultName: String = "", vararg platformFileFilter: PlatformFileFilter): PlatformFileChooserResult
+
+    fun openFileDialog(vararg platformFileFilter: PlatformFileFilter, onResult: (fileName: String?, content: ByteArray?) -> Unit) {
+        onResult(null, null)
+    }
+
+    fun setClipboardText(text: String)
+
+    fun getClipboardText(): String? = null
 }
 
 

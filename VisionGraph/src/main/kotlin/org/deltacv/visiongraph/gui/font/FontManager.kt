@@ -35,12 +35,11 @@ class FontManager {
         name: String,
         ttfPath: String,
         fontConfig: ImFontConfig,
-        glyphRanges: ShortArray? = null
+        glyphRanges: ShortArray? = null,
+        defaultSize: Float = fontConfig.sizePixels
     ): Font {
-        val hashName = "mai-$ttfPath-${fontConfig.sizePixels}"
-
-        if(fonts.containsKey(hashName)) {
-            return fonts[hashName]!!
+        if (fonts.containsKey(name)) {
+            return fonts[name]!!.sized(defaultSize)
         }
 
         val inputStream = FontManager::class.java.getResourceAsStream(ttfPath)
@@ -63,36 +62,39 @@ class FontManager {
                 fontConfig,
                 name,
                 ttfPath,
-                fontConfig.sizePixels
+                defaultSize
             )
-            fonts[hashName] = font
+            fonts[name] = font
 
             font.enable()
 
-            logger.info("Loaded font '$name' (#${font.id}) from '$ttfPath'")
+            logger.info("Loaded font '$name' (#${font.id}, baked=${fontConfig.sizePixels}px, default=${defaultSize}px) from '$ttfPath'")
 
             return font
         }
     }
 
-    fun makeDefaultFont(size: Int): Font {
-        val key = "def-$size"
-        if(fonts.containsKey(key)) {
-            return fonts[key]!!
+    fun makeDefaultFont(
+        bakedSize: Int = 20,
+        defaultSize: Float = bakedSize.toFloat(),
+        name: String = "default"
+    ): Font {
+        if (fonts.containsKey(name)) {
+            return fonts[name]!!.sized(defaultSize)
         }
 
         val fontConfig = ImFontConfig()
-        fontConfig.sizePixels = size.toFloat()
+        fontConfig.sizePixels = bakedSize.toFloat()
         fontConfig.oversampleH = 1
         fontConfig.oversampleV = 1
         fontConfig.pixelSnapH = false
 
-        val font = Font(ImGui.getIO().fonts.addFontDefault(fontConfig), fontConfig, "default-$size", null, size.toFloat())
-        fonts[key] = font
+        val font = Font(ImGui.getIO().fonts.addFontDefault(fontConfig), fontConfig, name, null, defaultSize)
+        fonts[name] = font
 
         font.enable()
 
-        logger.info("Loaded font default-$size (#${font.id})")
+        logger.info("Loaded font '$name' (#${font.id}, baked=${bakedSize}px, default=${defaultSize}px)")
 
         return font
     }
@@ -111,14 +113,35 @@ class Font internal constructor(
     override val requestedId = name.hashCode()
 
     companion object {
-        fun find(name: String) =
-            IdContext.local.peekNonNull<Font>()[name] ?: throw IllegalArgumentException("Font '$name' not found")
+        fun find(name: String, size: Float? = null): Font {
+            val base = IdContext.local.peekNonNull<Font>()[name]
+                ?: throw IllegalArgumentException("Font '$name' not found")
+            return if (size != null) base.sized(size) else base
+        }
 
-        fun findLazy(name: String) = lazy { find(name) }
+        fun findLazy(name: String, size: Float? = null) = lazy { find(name, size) }
     }
+
+    /**
+     * Returns a lightweight [Font] handle sharing the same underlying [ImFont] atlas entry
+     * with a different default push [size].
+     */
+    fun sized(size: Float): Font =
+        if (size == this.size) this else Font(imfont, fontConfig, name, ttfPath, size)
 
     fun push(size: Float = this.size) {
         ImGui.pushFont(imfont, size)
+    }
+
+    fun pushScaled(scale: Float) = push(size * scale)
+
+    inline fun <T> use(size: Float = this.size, block: () -> T): T {
+        push(size)
+        return try {
+            block()
+        } finally {
+            pop()
+        }
     }
 
     fun pop() {

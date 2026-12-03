@@ -52,7 +52,7 @@ class SourceCodeLanguageWindow(
         ImGuiWindowFlags.NoCollapse
     )
 
-    val fontAwesomeBrandsBig = Font.find("font-awesome-brands-big")
+    val fontAwesomeBrandsBig = Font.find("font-awesome-brands", 80f)
 
     override val modal = ModalMode.Modal()
 

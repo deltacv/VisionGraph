@@ -391,7 +391,7 @@ class GuidedTourWindow(
         val onStart = PaperEventHandler("GuidedTourWindow-OnStart")
     }
 
-    val font = Font.find("calcutta-big")
+    val font = Font.find("calcutta", 28f)
 
     override var title = "$[mis_guidedtour]"
 

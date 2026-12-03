@@ -1,0 +1,46 @@
+plugins {
+    id 'org.jetbrains.kotlin.jvm'
+    id 'org.jetbrains.kotlin.plugin.serialization' version '2.3.10'
+}
+
+apply from: '../build.common.gradle'
+
+dependencies {
+    api project(":LwjglPlatform")
+
+    runtimeOnly "io.github.spair:imgui-java-natives-linux:$imgui_version"
+    runtimeOnly "io.github.spair:imgui-java-natives-windows:$imgui_version"
+    runtimeOnly "io.github.spair:imgui-java-natives-macos:$imgui_version"
+
+    compileOnly "org.jetbrains.kotlin:kotlin-stdlib"
+    implementation "org.jetbrains.kotlinx:kotlinx-serialization-json:$kotlinx_serialization_version"
+    implementation "org.jetbrains.kotlinx:kotlinx-coroutines-core:$kotlinx_coroutines_version"
+
+    implementation "org.java-websocket:Java-WebSocket:1.5.7"
+    implementation "org.deltacv:mackjpeg:$mackjpeg_version"
+    implementation "info.picocli:picocli:4.7.6"
+
+    implementation platform('org.lwjgl:lwjgl-bom:3.3.4')
+    implementation "org.lwjgl:lwjgl-egl"
+    implementation "org.lwjgl:lwjgl-glfw"
+
+    ['natives-linux', 'natives-windows', 'natives-macos', 'natives-macos-arm64'].each {
+        runtimeOnly "org.lwjgl:lwjgl-glfw::$it"
+    }
+
+    implementation "org.slf4j:slf4j-api:$slf4j_version"
+    implementation "ch.qos.logback:logback-classic:$logback_classic_version"
+}
+
+tasks.register('runBrowser', JavaExec) {
+    dependsOn 'classes'
+    mainClass = 'org.deltacv.visiongraph.platform.browser.BrowserMain'
+    classpath = sourceSets.main.runtimeClasspath
+    jvmArgs += ['-Djava.awt.headless=true']
+}
+
+tasks.withType(Jar) {
+    manifest {
+        attributes['Main-Class'] = 'org.deltacv.visiongraph.platform.browser.BrowserMain'
+    }
+}

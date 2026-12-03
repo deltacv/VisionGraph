@@ -31,8 +31,6 @@ import org.deltacv.visiongraph.gui.Window
 import org.deltacv.visiongraph.platform.PlatformFileFilter
 import org.deltacv.visiongraph.platform.PlatformWindow
 import org.deltacv.visiongraph.util.flags
-import java.awt.Toolkit
-import java.awt.datatransfer.StringSelection
 
 class CodeDisplayWindow(
     val code: String,
@@ -43,8 +41,8 @@ class CodeDisplayWindow(
 ) : Window() {
     override var title = "Code"
 
-    val codeFont = Font.find("jetbrains-mono-big")
-    val buttonsFont = Font.find("calcutta-big")
+    val codeFont = Font.find("jetbrains-mono", 28f)
+    val buttonsFont = Font.find("calcutta", 28f)
 
     override val windowFlags = flags(
         ImGuiWindowFlags.NoResize,
@@ -89,14 +87,12 @@ class CodeDisplayWindow(
         buttonsFont.push()
 
         if(ImGui.button("Copy Code")) {
-            Toolkit.getDefaultToolkit().systemClipboard.setContents(
-                StringSelection(EDITOR.text), null
-            )
+            platformWindow.setClipboardText(EDITOR.text)
 
             TooltipPopup(
                 tr("mis_codecopied"),
                 3.0,
-                font = Font.find("default-20")
+                font = Font.find("default", 20f)
             ).enable()
         }
 

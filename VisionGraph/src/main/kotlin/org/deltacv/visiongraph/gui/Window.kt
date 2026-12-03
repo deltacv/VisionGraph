@@ -162,6 +162,10 @@ abstract class Window(
             requestedPosition = null
         }
 
+        nextWindowSizeConstraints()?.let { (minSize, maxSize) ->
+            ImGui.setNextWindowSizeConstraints(minSize.x, minSize.y, maxSize.x, maxSize.y)
+        }
+
         if(requestedSize != null) {
             ImGui.setNextWindowSize(requestedSize!!.x, requestedSize!!.y)
             requestedSize = null
@@ -206,6 +210,21 @@ abstract class Window(
     abstract fun drawContents()
 
     open fun postDrawContents() { }
+
+    open fun nextWindowSizeConstraints(): Pair<ImVec2, ImVec2>? = null
+
+    protected fun responsiveSizeConstraints(
+        preferredMaxWidth: Float = 760f,
+        minWidth: Float = 320f,
+        widthFraction: Float = 0.85f,
+        heightFraction: Float = 0.88f
+    ): Pair<ImVec2, ImVec2> {
+        val viewport = ImGui.getMainViewport()
+        val maxW = (viewport.sizeX * widthFraction).coerceAtMost(preferredMaxWidth).coerceAtLeast(180f)
+        val maxH = (viewport.sizeY * heightFraction).coerceAtLeast(160f)
+        val minW = minWidth.coerceAtMost(maxW)
+        return ImVec2(minW, 0f) to ImVec2(maxW, maxH)
+    }
 
     fun centerWindow(offset: ImVec2? = null) {
         val displaySize = ImGui.getMainViewport().size

@@ -18,8 +18,8 @@ import org.deltacv.mai18n.tr
 class AboutModalWindow : Window() {
     override var title = "win_about"
 
-    val imguiFont by Font.findLazy("default-12")
-    val monoFont by Font.findLazy("jetbrains-mono-big")
+    val imguiFont by Font.findLazy("default", 12f)
+    val monoFont by Font.findLazy("jetbrains-mono", 28f)
 
     override val windowFlags = flags(
         ImGuiWindowFlags.NoResize,

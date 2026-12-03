@@ -1,0 +1,24 @@
+plugins {
+    id 'org.jetbrains.kotlin.jvm'
+    id 'signing'
+    id "com.vanniktech.maven.publish"
+}
+
+apply from: '../build.common.gradle'
+
+dependencies {
+    api project(":LwjglPlatform")
+
+    compileOnly "org.jetbrains.kotlin:kotlin-stdlib"
+
+    api "io.github.spair:imgui-java-app:$imgui_version"
+
+    implementation platform('org.lwjgl:lwjgl-bom:3.3.4')
+    implementation "org.lwjgl:lwjgl-nfd"
+
+    ['natives-linux', 'natives-windows', 'natives-macos', 'natives-macos-arm64'].each {
+        implementation "org.lwjgl:lwjgl-nfd::$it"
+    }
+
+    implementation "org.slf4j:slf4j-api:$slf4j_version"
+}
