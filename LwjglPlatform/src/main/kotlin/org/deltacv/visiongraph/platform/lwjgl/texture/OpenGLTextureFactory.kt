@@ -21,15 +21,14 @@ package org.deltacv.visiongraph.platform.lwjgl.texture
 import org.deltacv.visiongraph.platform.ColorSpace
 import org.deltacv.visiongraph.platform.PlatformTexture
 import org.deltacv.visiongraph.platform.PlatformTextureFactory
-import org.deltacv.visiongraph.platform.lwjgl.util.ImageData
 import org.deltacv.visiongraph.platform.lwjgl.util.loadImageFromResource
 import org.lwjgl.opengl.GL12.*
 import org.lwjgl.stb.STBImage.stbi_failure_reason
+import org.lwjgl.stb.STBImage.stbi_image_free
 import org.lwjgl.stb.STBImage.stbi_load_from_memory
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import java.nio.ByteBuffer
-import kotlin.use
 
 object OpenGLTextureFactory : PlatformTextureFactory {
 
@@ -70,7 +69,8 @@ object OpenGLTextureFactory : PlatformTextureFactory {
             ColorSpace.BGRA -> GL_BGRA
         }
 
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, width, height, 0, format, GL_UNSIGNED_BYTE, bytes)
+        val internalFormat = if (colorSpace.channels == 4) GL_RGBA else GL_RGB
+        glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, width, height, 0, format, GL_UNSIGNED_BYTE, bytes)
 
         glBindTexture(GL_TEXTURE_2D, 0)
 
@@ -80,7 +80,11 @@ object OpenGLTextureFactory : PlatformTextureFactory {
     override fun create(resource: String): OpenGLTexture {
         val image = loadImageFromResource(resource)
 
-        return create(image.width, image.height, image.buffer)
+        return try {
+            create(image.width, image.height, image.buffer, ColorSpace.RGBA)
+        } finally {
+            stbi_image_free(image.buffer)
+        }
     }
 
     override fun createFromJpegBytes(bytes: ByteBuffer): PlatformTexture {
