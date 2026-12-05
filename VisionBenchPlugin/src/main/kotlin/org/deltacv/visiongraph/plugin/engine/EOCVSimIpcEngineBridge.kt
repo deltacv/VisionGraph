@@ -19,20 +19,30 @@
 package org.deltacv.visiongraph.plugin.engine
 
 import org.deltacv.visiongraph.util.loggerForThis
+import org.deltacv.visiongraph.engine.ByteMessages
 import org.deltacv.visiongraph.engine.bridge.PaperVisionEngineBridge
 import org.deltacv.visiongraph.engine.client.PaperVisionEngineClient
 import org.deltacv.visiongraph.engine.client.message.TunerChangeValueMessage
 import org.deltacv.visiongraph.engine.client.message.PaperVisionEngineMessage
 import org.deltacv.visiongraph.engine.client.response.PaperVisionEngineMessageResponse
 import org.deltacv.visiongraph.plugin.engine.message.EditorChangeMessage
+import org.deltacv.visiongraph.remoteui.BinaryFrameHeader
+import org.deltacv.visiongraph.remoteui.REMOTE_UI_BYTE_TAG
+import org.deltacv.visiongraph.remoteui.RemoteUiEngineMessage
+import org.deltacv.visiongraph.remoteui.RemoteUiEventResponse
+import org.deltacv.visiongraph.remoteui.RemoteUiMessage
+import org.deltacv.visiongraph.remoteui.RemoteUiTransport
 import org.deltacv.visiongraph.util.event.PaperEventHandler
 import org.java_websocket.client.WebSocketClient
 import org.slf4j.LoggerFactory
 import java.net.URI
 import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
-class EOCVSimIpcEngineBridge(private val port: Int) : PaperVisionEngineBridge {
+class EOCVSimIpcEngineBridge(private val port: Int) : PaperVisionEngineBridge, RemoteUiTransport {
 
     companion object {
         var logHighFrequencyMessages = true
@@ -51,10 +61,70 @@ class EOCVSimIpcEngineBridge(private val port: Int) : PaperVisionEngineBridge {
 
     private var wsClient = WsClient(port, this)
 
+    private val incomingUiMessages = ConcurrentLinkedQueue<RemoteUiMessage>()
+    private val uiFrameIdCounter = AtomicLong(0)
+    private val inFlightFrames = AtomicInteger(0)
+
+    @Volatile
+    private var lastFrameSentAtMs = 0L
+
+    var onUiInputWakeup: (() -> Unit)? = null
+
+    val remoteUiPrefixBytes: Int = ByteMessages.headerSize(REMOTE_UI_BYTE_TAG)
+
     val logger by loggerForThis()
 
     override val isConnected: Boolean
         get() = wsClient.isOpen
+
+    override val hasActiveClient: Boolean
+        get() = wsClient.isOpen
+
+    override val maxInFlightFrames: Int = 2
+
+    override fun canSendFrame(): Boolean {
+        if (!wsClient.isOpen || wsClient.hasBufferedData()) return false
+        val inFlight = inFlightFrames.get()
+        if (inFlight >= maxInFlightFrames) {
+            if (System.currentTimeMillis() - lastFrameSentAtMs > 500L) {
+                inFlightFrames.set(0)
+                return true
+            }
+            return false
+        }
+        return true
+    }
+
+    fun writeRemoteUiPrefix(dst: ByteArray, payloadSize: Int) {
+        val tagBytes = REMOTE_UI_BYTE_TAG.content
+        BinaryFrameHeader.putIntBE(dst, 0, tagBytes.size)
+        System.arraycopy(tagBytes, 0, dst, 4, tagBytes.size)
+        BinaryFrameHeader.putIntBE(dst, 4 + tagBytes.size, 0)
+        BinaryFrameHeader.putIntBE(dst, 8 + tagBytes.size, payloadSize)
+    }
+
+    override fun sendBinaryPacket(packet: ByteBuffer) {
+        if (!wsClient.isOpen) return
+        wsClient.send(packet)
+    }
+
+    override fun sendDrawDataFrame(buffer: ByteArray, totalSize: Int, payloadSize: Int) {
+        if (!wsClient.isOpen) return
+        val frameId = uiFrameIdCounter.incrementAndGet()
+        BinaryFrameHeader.putLongBE(buffer, remoteUiPrefixBytes + 1, frameId)
+        writeRemoteUiPrefix(buffer, payloadSize)
+        inFlightFrames.incrementAndGet()
+        lastFrameSentAtMs = System.currentTimeMillis()
+        wsClient.send(ByteBuffer.wrap(buffer, 0, totalSize))
+    }
+
+    override fun sendControl(message: RemoteUiMessage) {
+        if (!wsClient.isOpen) return
+        val json = ipcJson.encodeToString(PaperVisionEngineMessage.serializer(), RemoteUiEngineMessage(message))
+        wsClient.send(json)
+    }
+
+    override fun pollControl(): RemoteUiMessage? = incomingUiMessages.poll()
 
     @Synchronized
     override fun connectClient(client: PaperVisionEngineClient) {
@@ -146,6 +216,19 @@ class EOCVSimIpcEngineBridge(private val port: Int) : PaperVisionEngineBridge {
 
         override fun onMessage(message: String) {
             val response = ipcJson.decodeFromString(PaperVisionEngineMessageResponse.serializer(), message)
+            if (response is RemoteUiEventResponse) {
+                when (val uiMsg = response.message) {
+                    is RemoteUiMessage.FrameAck -> {
+                        bridge.inFlightFrames.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
+                        bridge.onUiInputWakeup?.invoke()
+                    }
+                    else -> {
+                        bridge.incomingUiMessages.add(uiMsg)
+                        bridge.onUiInputWakeup?.invoke()
+                    }
+                }
+                return
+            }
             bridge.acceptResponse(response)
         }
 

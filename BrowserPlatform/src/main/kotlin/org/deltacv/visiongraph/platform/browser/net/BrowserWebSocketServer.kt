@@ -20,6 +20,11 @@ package org.deltacv.visiongraph.platform.browser.net
 
 import org.deltacv.visiongraph.platform.PlatformFileFilter
 import org.deltacv.visiongraph.platform.browser.BrowserWindow
+import org.deltacv.visiongraph.remoteui.BinaryFrameHeader
+import org.deltacv.visiongraph.remoteui.RemoteFileFilterDto
+import org.deltacv.visiongraph.remoteui.RemoteUiMessage
+import org.deltacv.visiongraph.remoteui.RemoteUiProtocolJson
+import org.deltacv.visiongraph.remoteui.RemoteUiTransport
 import org.deltacv.visiongraph.util.loggerForThis
 import org.java_websocket.WebSocket
 import org.java_websocket.handshake.ClientHandshake
@@ -36,10 +41,10 @@ class BrowserWebSocketServer(
     host: String,
     port: Int,
     private val targetFps: Int,
-    private val maxInFlightFrames: Int = 2,
+    override val maxInFlightFrames: Int = 2,
     private val token: String? = null,
     private val httpServer: BrowserHttpServer
-) : WebSocketServer(InetSocketAddress(host, port)), BrowserWindow.Transport {
+) : WebSocketServer(InetSocketAddress(host, port)), BrowserWindow.Transport, RemoteUiTransport {
 
     private val logger by loggerForThis()
 
@@ -60,13 +65,14 @@ class BrowserWebSocketServer(
     var forceNextFrame: Boolean = false
 
     var onInputWakeup: (() -> Unit)? = null
+    var onClientMessage: ((RemoteUiMessage) -> Unit)? = null
     var activeRenderMode: String = "jpeg"
 
     init {
         isTcpNoDelay = true
     }
 
-    val hasActiveClient: Boolean
+    override val hasActiveClient: Boolean
         get() = activeClient?.isOpen == true
 
     override fun onStart() {
@@ -108,31 +114,34 @@ class BrowserWebSocketServer(
     override fun onMessage(conn: WebSocket, message: String) {
         if (conn != activeClient) return
         try {
-            val decoded = BrowserProtocolJson.decodeFromString(BrowserMessage.serializer(), message)
+            val decoded = RemoteUiProtocolJson.decodeFromString(RemoteUiMessage.serializer(), message)
             when (decoded) {
-                is BrowserMessage.FrameAck -> {
+                is RemoteUiMessage.FrameAck -> {
                     inFlightFrames.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
+                    onClientMessage?.invoke(decoded)
                     onInputWakeup?.invoke()
                 }
-                is BrowserMessage.Ping -> {
-                    sendJson(BrowserMessage.Pong(decoded.timestamp))
+                is RemoteUiMessage.Ping -> {
+                    sendJson(RemoteUiMessage.Pong(decoded.timestamp))
                 }
-                is BrowserMessage.Hello -> {
+                is RemoteUiMessage.Hello -> {
                     inFlightFrames.set(0)
                     forceNextFrame = true
                     sendJson(
-                        BrowserMessage.Welcome(
+                        RemoteUiMessage.Welcome(
                             protocolVersion = 1,
                             targetFps = targetFps,
                             maxInFlightFrames = maxInFlightFrames,
                             activeRenderMode = activeRenderMode
                         )
                     )
-                    incomingMessages.add(decoded)
+                    val handler = onClientMessage
+                    if (handler != null) handler(decoded) else incomingMessages.add(decoded)
                     onInputWakeup?.invoke()
                 }
                 else -> {
-                    incomingMessages.add(decoded)
+                    val handler = onClientMessage
+                    if (handler != null) handler(decoded) else incomingMessages.add(decoded)
                     onInputWakeup?.invoke()
                 }
             }
@@ -145,7 +154,7 @@ class BrowserWebSocketServer(
         logger.error("WebSocket error", ex)
     }
 
-    fun canSendFrame(): Boolean {
+    override fun canSendFrame(): Boolean {
         val client = activeClient ?: return false
         if (!client.isOpen || client.hasBufferedData()) return false
 
@@ -174,7 +183,7 @@ class BrowserWebSocketServer(
         client.send(ByteBuffer.wrap(buffer, 0, totalSize))
     }
 
-    fun sendDrawDataFrame(buffer: ByteArray, totalSize: Int) {
+    override fun sendDrawDataFrame(buffer: ByteArray, totalSize: Int, payloadSize: Int) {
         val client = activeClient ?: return
         if (!client.isOpen) return
 
@@ -186,28 +195,32 @@ class BrowserWebSocketServer(
         client.send(ByteBuffer.wrap(buffer, 0, totalSize))
     }
 
-    fun sendBinaryPacket(packet: ByteBuffer) {
+    override fun sendBinaryPacket(packet: ByteBuffer) {
         val client = activeClient ?: return
         if (!client.isOpen) return
         client.send(packet)
     }
 
-    fun sendJson(message: BrowserMessage) {
+    override fun sendControl(message: RemoteUiMessage) = sendJson(message)
+
+    override fun pollControl(): RemoteUiMessage? = incomingMessages.poll()
+
+    fun sendJson(message: RemoteUiMessage) {
         val client = activeClient ?: return
         if (!client.isOpen) return
-        client.send(BrowserProtocolJson.encodeToString(BrowserMessage.serializer(), message))
+        client.send(RemoteUiProtocolJson.encodeToString(RemoteUiMessage.serializer(), message))
     }
 
     override fun sendTitle(title: String) {
-        sendJson(BrowserMessage.WindowTitle(title))
+        sendJson(RemoteUiMessage.WindowTitle(title))
     }
 
     override fun sendClipboardSet(text: String) {
-        sendJson(BrowserMessage.ClipboardSet(text))
+        sendJson(RemoteUiMessage.ClipboardSet(text))
     }
 
     fun sendConfig(configJson: String) {
-        sendJson(BrowserMessage.SaveConfig(configJson))
+        sendJson(RemoteUiMessage.SaveConfig(configJson))
     }
 
     override fun sendSaveFile(
@@ -216,10 +229,10 @@ class BrowserWebSocketServer(
         filters: List<PlatformFileFilter>,
         content: ByteArray
     ) {
-        val dtoFilters = filters.map { FileFilterDto(it.name, it.extensions) }
+        val dtoFilters = filters.map { RemoteFileFilterDto(it.name, it.extensions) }
         if (content.size <= 512 * 1024) {
             sendJson(
-                BrowserMessage.SaveFile(
+                RemoteUiMessage.SaveFile(
                     requestId = requestId,
                     defaultName = defaultName,
                     filters = dtoFilters,
@@ -229,7 +242,7 @@ class BrowserWebSocketServer(
         } else {
             val url = httpServer.registerDownload(defaultName, content)
             sendJson(
-                BrowserMessage.SaveFile(
+                RemoteUiMessage.SaveFile(
                     requestId = requestId,
                     defaultName = defaultName,
                     filters = dtoFilters,
@@ -241,9 +254,9 @@ class BrowserWebSocketServer(
 
     override fun sendOpenFileRequest(requestId: String, filters: List<PlatformFileFilter>) {
         sendJson(
-            BrowserMessage.OpenFileRequest(
+            RemoteUiMessage.OpenFileRequest(
                 requestId = requestId,
-                filters = filters.map { FileFilterDto(it.name, it.extensions) },
+                filters = filters.map { RemoteFileFilterDto(it.name, it.extensions) },
                 multiple = false
             )
         )

@@ -32,6 +32,7 @@ import org.deltacv.mackjpeg.MackJPEG
 import org.deltacv.mackjpeg.PixelFormat
 import org.deltacv.mackjpeg.exception.JPEGException
 import org.deltacv.visiongraph.engine.ByteMessages
+import org.deltacv.visiongraph.plugin.engine.EOCVSimIpcEngine
 import org.libjpegturbo.turbojpeg.TJ
 import org.opencv.core.*
 import org.opencv.imgcodecs.Imgcodecs
@@ -142,6 +143,14 @@ class EOCVSimEngineImageStreamer(
                 val width = targetImage.cols()
                 val height = targetImage.rows()
 
+                val engine = ipcEngine as? EOCVSimIpcEngine
+                val frontend = engine?.remoteUiFrontend
+                val boundTextureId = engine?.resolvePrevizTextureId(previzNameProvider(), id)
+                if (frontend != null && boundTextureId != null && frontend.prefersRawPrevizPixels) {
+                    frontend.updatePrevizRaw(boundTextureId, width, height, imageBuffer)
+                    return
+                }
+
                 compressor.setImage(imageBuffer, width, height, PixelFormat.RGB)
                 compressor.setQuality(streamQualityFormula(id).coerceIn(1, 100))
 
@@ -182,6 +191,11 @@ class EOCVSimEngineImageStreamer(
                         bytes.get(0, 0, jpegBuffer)
 
                         fallbackMatOfByte.get()?.total()?.toInt() ?: 0
+                    }
+
+                    if (frontend != null && boundTextureId != null && !frontend.prefersRawPrevizPixels) {
+                        frontend.updatePrevizJpeg(boundTextureId, width, height, jpegBuffer, jpegSize)
+                        return
                     }
 
                     System.arraycopy(jpegBuffer, 0, jpegBuffer, headerSize, jpegSize)
@@ -295,27 +309,31 @@ class EOCVSimEngineImageStreamer(
                 val heightRatio = resolution.height / inputH
                 val bestRatio = widthRatio.coerceAtMost(heightRatio)
 
-                val newSize = Size(inputW * bestRatio, inputH * bestRatio).clipTo(resolution)
+                val resW = resolution.width.roundToInt().coerceAtLeast(1)
+                val resH = resolution.height.roundToInt().coerceAtLeast(1)
 
-                val xOffset = (resolution.width - newSize.width) / 2
-                val yOffset = (resolution.height - newSize.height) / 2
+                val rectWidth = (inputW * bestRatio).roundToInt().coerceIn(1, resW)
+                val rectHeight = (inputH * bestRatio).roundToInt().coerceIn(1, resH)
+                val targetSize = Size(rectWidth.toDouble(), rectHeight.toDouble())
+
+                val rectX = ((resW - rectWidth) / 2).coerceAtLeast(0)
+                val rectY = ((resH - rectHeight) / 2).coerceAtLeast(0)
 
                 val resizedImg = matRecycler.takeMatOrNull()
 
                 try {
-                    resizedImg.create(newSize, src.type())
-                    Imgproc.resize(src, resizedImg, newSize, 0.0, 0.0, Imgproc.INTER_AREA)
+                    resizedImg.create(targetSize, src.type())
+                    Imgproc.resize(src, resizedImg, targetSize, 0.0, 0.0, Imgproc.INTER_AREA)
 
                     dst.create(resolution, src.type())
                     dst.setTo(Scalar(0.0, 0.0, 0.0, 255.0))
 
-                    val rectX = xOffset.roundToInt().coerceAtLeast(0)
-                    val rectY = yOffset.roundToInt().coerceAtLeast(0)
-                    val rectWidth = newSize.width.roundToInt()
-                    val rectHeight = newSize.height.roundToInt()
-
                     val submat = dst.submat(Rect(rectX, rectY, rectWidth, rectHeight))
-                    resizedImg.copyTo(submat)
+                    try {
+                        resizedImg.copyTo(submat)
+                    } finally {
+                        submat.release()
+                    }
                 } catch (e: Exception) {
                     logger.error("scaleToFit error", e)
                 } finally {

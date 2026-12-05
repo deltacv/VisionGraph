@@ -35,6 +35,7 @@ import org.deltacv.visiongraph.plugin.gui.eocvsim.PaperVisionTabPanel
 import org.deltacv.visiongraph.plugin.gui.eocvsim.dialog.VisionGraphDialogFactory
 import org.deltacv.visiongraph.plugin.previz.EOCVSimEngineImageStreamer
 import org.deltacv.visiongraph.plugin.previz.EOCVSimPrevizSession
+import org.deltacv.visiongraph.plugin.engine.EOCVSimIpcEngine
 import org.deltacv.visiongraph.plugin.engine.message.*
 import org.deltacv.visiongraph.plugin.engine.message.response.InputSourcesListResponse
 import org.deltacv.visiongraph.plugin.project.VisionGraphProjectManager
@@ -227,6 +228,7 @@ class VisionGraphPlugin : EOCVSimPlugin() {
 
                     currentPrevizSession?.stopPreviz()
                 }
+                (engine as? EOCVSimIpcEngine)?.clearPrevizTextureBindings(message.previzName)
 
                 val streamer = EOCVSimEngineImageStreamer(
                     previzNameProvider = { message.previzName },
@@ -271,6 +273,7 @@ class VisionGraphPlugin : EOCVSimPlugin() {
                     currentPrevizSession?.stopPreviz()
                     currentPrevizSession = null
                 }
+                (engine as? EOCVSimIpcEngine)?.clearPrevizTextureBindings(message.previzName)
             }
 
             respond(OkResponse())

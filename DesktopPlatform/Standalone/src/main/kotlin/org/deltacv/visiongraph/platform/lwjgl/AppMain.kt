@@ -23,5 +23,5 @@ package org.deltacv.visiongraph.platform.lwjgl
 import imgui.app.Application
 
 fun main() {
-    Application.launch(LWJGLPaperVisionApp(showWelcomeWindow = true))
+    Application.launch(LWJGLVisionGraphApp(showWelcomeWindow = true))
 }

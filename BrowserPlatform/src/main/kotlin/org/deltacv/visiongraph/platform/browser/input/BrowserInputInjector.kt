@@ -25,7 +25,7 @@ import org.deltacv.visiongraph.io.KeyAction
 import org.deltacv.visiongraph.io.KeyManager
 import org.deltacv.visiongraph.platform.browser.BrowserKeys
 import org.deltacv.visiongraph.platform.browser.BrowserWindow
-import org.deltacv.visiongraph.platform.browser.net.BrowserMessage
+import org.deltacv.visiongraph.remoteui.RemoteUiMessage
 import org.deltacv.visiongraph.platform.browser.net.BrowserWebSocketServer
 import java.util.Base64
 import kotlin.math.roundToInt
@@ -35,7 +35,7 @@ class BrowserInputInjector(
     private val keyManager: KeyManager,
     private val wsServer: BrowserWebSocketServer,
     private val maxDpr: Float = 2.0f,
-    private val onClientHello: (BrowserMessage.Hello) -> Unit = {},
+    private val onClientHello: (RemoteUiMessage.Hello) -> Unit = {},
     private val onResizeFramebuffer: (pixelWidth: Int, pixelHeight: Int, cssWidth: Int, cssHeight: Int, dpr: Float) -> Unit
 ) {
     private val activePlatformKeys = mutableSetOf<Int>()
@@ -49,7 +49,7 @@ class BrowserInputInjector(
     fun drainAndApply() {
         hadInteractionThisFrame = false
         val io = ImGui.getIO()
-        var pendingMouseMove: BrowserMessage.MouseMove? = null
+        var pendingMouseMove: RemoteUiMessage.MouseMove? = null
 
         fun flushPendingMove() {
             pendingMouseMove?.let { move ->
@@ -61,56 +61,56 @@ class BrowserInputInjector(
 
         while (true) {
             val msg = wsServer.incomingMessages.poll() ?: break
-            if (msg is BrowserMessage.MouseMove) {
+            if (msg is RemoteUiMessage.MouseMove) {
                 pendingMouseMove = msg
                 continue
             }
 
             flushPendingMove()
             when (msg) {
-                is BrowserMessage.Hello -> {
+                is RemoteUiMessage.Hello -> {
                     applyResize(msg.width, msg.height, msg.dpr)
                     lastCursorShape = ""
                     wsServer.sendTitle(window.title)
                     onClientHello(msg)
                     hadInteractionThisFrame = true
                 }
-                is BrowserMessage.Resize -> {
+                is RemoteUiMessage.Resize -> {
                     applyResize(msg.width, msg.height, msg.dpr)
                     hadInteractionThisFrame = true
                 }
-                is BrowserMessage.MouseButton -> {
+                is RemoteUiMessage.MouseButton -> {
                     if (msg.down) activeMouseButtons.add(msg.button) else activeMouseButtons.remove(msg.button)
                     io.addMouseButtonEvent(msg.button, msg.down)
                     hadInteractionThisFrame = true
                 }
-                is BrowserMessage.MouseWheel -> {
+                is RemoteUiMessage.MouseWheel -> {
                     io.addMouseWheelEvent(msg.dx, msg.dy)
                     hadInteractionThisFrame = true
                 }
-                is BrowserMessage.Key -> {
+                is RemoteUiMessage.Key -> {
                     applyKey(msg)
                     hadInteractionThisFrame = true
                 }
-                is BrowserMessage.CharInput -> {
+                is RemoteUiMessage.CharInput -> {
                     if (msg.codePoint > 0) {
                         io.addInputCharacter(msg.codePoint)
                         hadInteractionThisFrame = true
                     }
                 }
-                is BrowserMessage.Focus -> {
+                is RemoteUiMessage.Focus -> {
                     window.focus = msg.focused
                     if (!msg.focused) {
                         releaseAllInputs()
                     }
                     hadInteractionThisFrame = true
                 }
-                is BrowserMessage.ClipboardPaste -> {
+                is RemoteUiMessage.ClipboardPaste -> {
                     window.updateCachedClipboard(msg.text)
                     ImGui.setClipboardText(msg.text)
                     hadInteractionThisFrame = true
                 }
-                is BrowserMessage.OpenFileResponse -> {
+                is RemoteUiMessage.OpenFileResponse -> {
                     val bytes = if (msg.status == "OK" && msg.dataBase64 != null) {
                         Base64.getDecoder().decode(msg.dataBase64)
                     } else null
@@ -137,7 +137,7 @@ class BrowserInputInjector(
         }
         if (shape != lastCursorShape) {
             lastCursorShape = shape
-            wsServer.sendJson(BrowserMessage.Cursor(shape))
+            wsServer.sendJson(RemoteUiMessage.Cursor(shape))
         }
     }
 
@@ -156,7 +156,7 @@ class BrowserInputInjector(
         onResizeFramebuffer(pixelW, pixelH, cssW, cssH, dpr)
     }
 
-    private fun applyKey(msg: BrowserMessage.Key) {
+    private fun applyKey(msg: RemoteUiMessage.Key) {
         val io = ImGui.getIO()
         io.setKeyCtrl(msg.ctrl)
         io.setKeyShift(msg.shift)

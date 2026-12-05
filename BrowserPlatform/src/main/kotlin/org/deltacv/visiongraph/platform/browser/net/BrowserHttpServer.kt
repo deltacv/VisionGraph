@@ -57,6 +57,7 @@ class BrowserHttpServer(
                 "/app.js" -> serveResource(ex, "/web/app.js", "application/javascript; charset=utf-8")
                 "/webgl_renderer.js" -> serveResource(ex, "/web/webgl_renderer.js", "application/javascript; charset=utf-8")
                 "/style.css" -> serveResource(ex, "/web/style.css", "text/css; charset=utf-8")
+                "/favicon.ico", "/ico/ico_ezv.png" -> serveResource(ex, "/ico/ico_ezv.png", "image/png")
                 "/config.json" -> {
                     val json = """{"wsPort":$wsPort,"requiresToken":${token != null}}""".toByteArray()
                     ex.responseHeaders.add("Content-Type", "application/json; charset=utf-8")

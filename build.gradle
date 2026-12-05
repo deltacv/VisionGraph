@@ -43,7 +43,7 @@ buildscript {
 
 allprojects {
     group 'org.deltacv.VisionGraph'
-    version '2027.0.0'
+    version '2027.1.0'
 
     ext {
         standardVersion = version

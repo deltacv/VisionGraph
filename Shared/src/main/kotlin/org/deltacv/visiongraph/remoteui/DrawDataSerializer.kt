@@ -16,23 +16,29 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-package org.deltacv.visiongraph.platform.browser.webgl
+package org.deltacv.visiongraph.remoteui
 
 import imgui.ImDrawData
 import imgui.ImVec4
-import org.deltacv.visiongraph.platform.browser.net.BinaryFrameHeader
 import java.nio.ByteOrder
 import java.util.Arrays
 
 /**
  * Serializes [ImDrawData] into reusable byte arrays with zero per-frame allocations
  * and skips identical frames using [Arrays.mismatch].
+ *
+ * Reserves [prefixBytes] at the start of the buffer so callers (such as `ByteMessages`
+ * framing) can prepend a transport header in-place without copying.
  */
-class DrawDataSerializer(initialCapacity: Int = 256 * 1024) {
+class DrawDataSerializer(
+    initialCapacity: Int = 256 * 1024,
+    val prefixBytes: Int = 0
+) {
 
     class SerializedFrame(
         var buffer: ByteArray = ByteArray(0),
-        var totalSize: Int = 0
+        var totalSize: Int = 0,
+        var payloadSize: Int = 0
     )
 
     private var currentBuffer = ByteArray(initialCapacity)
@@ -50,7 +56,7 @@ class DrawDataSerializer(initialCapacity: Int = 256 * 1024) {
         val listsCount = drawData.cmdListsCount
         val idxSize = ImDrawData.sizeOfImDrawIdx()
 
-        var neededBytes = 31
+        var neededBytes = prefixBytes + 31
         for (i in 0 until listsCount) {
             val vtxBytes = drawData.getCmdListVtxBufferData(i).remaining()
             val idxBytes = drawData.getCmdListIdxBufferData(i).remaining()
@@ -61,10 +67,10 @@ class DrawDataSerializer(initialCapacity: Int = 256 * 1024) {
         ensureCapacity(neededBytes)
 
         val buf = currentBuffer
-        var pos = 0
+        var pos = prefixBytes
 
         buf[pos++] = BinaryFrameHeader.TYPE_DRAW_DATA
-        BinaryFrameHeader.putLongBE(buf, pos, 0L); pos += 8 // frameId filled by BrowserWebSocketServer
+        BinaryFrameHeader.putLongBE(buf, pos, 0L); pos += 8 // frameId filled by transport
         BinaryFrameHeader.putFloatBE(buf, pos, drawData.displayPosX); pos += 4
         BinaryFrameHeader.putFloatBE(buf, pos, drawData.displayPosY); pos += 4
         BinaryFrameHeader.putFloatBE(buf, pos, drawData.displaySizeX); pos += 4
@@ -108,10 +114,12 @@ class DrawDataSerializer(initialCapacity: Int = 256 * 1024) {
         }
 
         val totalSize = pos
+        val payloadSize = totalSize - prefixBytes
 
-        // Compare skipping bytes [1..8] (frameId placeholder)
+        // Compare skipping bytes [prefixBytes + 1 .. prefixBytes + 8] (frameId placeholder)
+        val compareStart = prefixBytes + 9
         val changed = force || previousSize != totalSize ||
-            Arrays.mismatch(previousBuffer, 9, previousSize, buf, 9, totalSize) >= 0
+            Arrays.mismatch(previousBuffer, compareStart, previousSize, buf, compareStart, totalSize) >= 0
 
         if (!changed) return null
 
@@ -122,6 +130,7 @@ class DrawDataSerializer(initialCapacity: Int = 256 * 1024) {
 
         reusableFrame.buffer = sent
         reusableFrame.totalSize = totalSize
+        reusableFrame.payloadSize = payloadSize
         return reusableFrame
     }
 

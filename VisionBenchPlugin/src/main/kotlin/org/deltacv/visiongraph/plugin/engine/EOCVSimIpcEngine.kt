@@ -19,9 +19,15 @@
 package org.deltacv.visiongraph.plugin.engine
 
 import org.deltacv.visiongraph.util.loggerForThis
+import org.deltacv.visiongraph.engine.ByteMessages
 import org.deltacv.visiongraph.engine.MessageHandlerPaperVisionEngine
 import org.deltacv.visiongraph.engine.client.message.PaperVisionEngineMessage
 import org.deltacv.visiongraph.engine.client.response.PaperVisionEngineMessageResponse
+import org.deltacv.visiongraph.remoteui.BinaryFrameHeader
+import org.deltacv.visiongraph.remoteui.REMOTE_UI_BYTE_TAG
+import org.deltacv.visiongraph.remoteui.RemoteUiEngineMessage
+import org.deltacv.visiongraph.remoteui.RemoteUiEventResponse
+import org.deltacv.visiongraph.remoteui.RemoteUiFrontend
 import org.java_websocket.WebSocket
 import org.java_websocket.handshake.ClientHandshake
 import org.java_websocket.server.WebSocketServer
@@ -32,6 +38,38 @@ import java.nio.ByteBuffer
 class EOCVSimIpcEngine : MessageHandlerPaperVisionEngine() {
 
     val logger by loggerForThis()
+
+    @Volatile
+    var remoteUiFrontend: RemoteUiFrontend? = null
+        private set
+
+    private val previzTextureBindings = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    init {
+        setMessageHandlerOf<RemoteUiEngineMessage> {
+            val uiMsg = message.message
+            if (uiMsg is org.deltacv.visiongraph.remoteui.RemoteUiMessage.BindPrevizTexture) {
+                previzTextureBindings["${uiMsg.sessionName}:${uiMsg.streamId}"] = uiMsg.textureId
+            } else {
+                remoteUiFrontend?.onControlMessage(uiMsg)
+            }
+        }
+    }
+
+    fun resolvePrevizTextureId(sessionName: String, streamId: Int): Long? =
+        previzTextureBindings["$sessionName:$streamId"]
+
+    fun clearPrevizTextureBindings(sessionName: String) {
+        val prefix = "$sessionName:"
+        previzTextureBindings.keys.removeIf { it.startsWith(prefix) }
+    }
+
+    fun attachFrontend(frontend: RemoteUiFrontend?) {
+        remoteUiFrontend = frontend
+        frontend?.bindInputSink { uiMsg ->
+            sendResponse(RemoteUiEventResponse(uiMsg))
+        }
+    }
 
     val server = WsServer(this).apply {
         start()
@@ -57,6 +95,7 @@ class EOCVSimIpcEngine : MessageHandlerPaperVisionEngine() {
             }
 
             logger.info("New connection: ${conn.remoteSocketAddress}")
+            engine.remoteUiFrontend?.onClientConnected()
         }
 
         override fun onClose(conn: WebSocket?, code: Int, reason: String?, remote: Boolean) {
@@ -70,6 +109,28 @@ class EOCVSimIpcEngine : MessageHandlerPaperVisionEngine() {
                 engine.acceptMessage(engineMessage)
             } catch(e: Throwable) {
                 logger.error("Error decoding message: $message", e)
+            }
+        }
+
+        override fun onMessage(conn: WebSocket, message: ByteBuffer) {
+            val frontend = engine.remoteUiFrontend ?: return
+            val bytes = ByteArray(message.remaining())
+            message.slice().get(bytes)
+
+            if (bytes.size < 12) return
+            val tag = ByteMessages.tagFromBytes(bytes)
+            if (!tag.contentEquals(REMOTE_UI_BYTE_TAG.content)) return
+
+            val offset = ByteMessages.messageOffsetFromBytes(bytes)
+            val length = ByteMessages.messageLengthFromBytes(bytes)
+            if (offset + length > bytes.size || length < 1) return
+
+            val payload = ByteBuffer.wrap(bytes, offset, length)
+            when (bytes[offset]) {
+                BinaryFrameHeader.TYPE_DRAW_DATA -> frontend.onDrawData(payload)
+                BinaryFrameHeader.TYPE_TEXTURE_RAW,
+                BinaryFrameHeader.TYPE_TEXTURE_JPEG,
+                BinaryFrameHeader.TYPE_TEXTURE_DELETE -> frontend.onTexturePacket(payload)
             }
         }
 

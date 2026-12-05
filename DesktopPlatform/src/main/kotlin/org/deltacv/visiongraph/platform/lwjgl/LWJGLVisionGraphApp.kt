@@ -31,7 +31,7 @@ import org.deltacv.visiongraph.platform.platformSetup
 import org.lwjgl.glfw.GLFW.*
 import org.lwjgl.glfw.GLFWKeyCallback
 
-class LWJGLPaperVisionApp @JvmOverloads constructor(
+class LWJGLVisionGraphApp @JvmOverloads constructor(
     val bridge: PaperVisionEngineBridge? = null,
     val showWelcomeWindow: Boolean = false
 ) : Application() {
@@ -40,7 +40,7 @@ class LWJGLPaperVisionApp @JvmOverloads constructor(
         window = glfwWindow
         textureFactory = OpenGLTextureFactory
         keys = GlfwKeys
-        showWelcomeWindow = this@LWJGLPaperVisionApp.showWelcomeWindow
+        showWelcomeWindow = this@LWJGLVisionGraphApp.showWelcomeWindow
         engineBridge = bridge
     }
 

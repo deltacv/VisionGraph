@@ -25,9 +25,11 @@ import org.deltacv.visiongraph.engine.client.response.JsonElementResponse
 import org.deltacv.visiongraph.engine.client.response.OkResponse
 import org.deltacv.visiongraph.engine.client.response.PaperVisionEngineMessageResponse
 import org.deltacv.visiongraph.gui.font.FontAwesomeIcons
+import org.deltacv.visiongraph.VisionGraph
 import org.deltacv.visiongraph.editor.Option
 import org.deltacv.visiongraph.gui.TooltipPopup
-import org.deltacv.visiongraph.platform.lwjgl.LWJGLPaperVisionApp
+import org.deltacv.visiongraph.platform.lwjgl.LWJGLVisionGraphApp
+import org.deltacv.visiongraph.plugin.remoteui.HeadlessRemoteUiApp
 import org.deltacv.visiongraph.plugin.gui.imgui.CloseConfirmWindow
 import org.deltacv.visiongraph.plugin.gui.imgui.InputSourceWindow
 import org.deltacv.visiongraph.plugin.engine.EOCVSimIpcEngineBridge
@@ -51,7 +53,10 @@ class VisionGraphIpcMain : Callable<Int?> {
     @CommandLine.Option(names = ["-q", "--queryproject"], description = ["Asks the engine for the current project on startup"])
     var queryProject: Boolean = false
 
-    private lateinit var app: LWJGLPaperVisionApp
+    @CommandLine.Option(names = ["--remoteui"], description = ["Run headless RemoteUI DrawData mode instead of GLFW"])
+    var remoteUi: Boolean = false
+
+    private lateinit var visionGraph: VisionGraph
 
     private var userCloseRequestsCount = 0
 
@@ -62,33 +67,43 @@ class VisionGraphIpcMain : Callable<Int?> {
 
         val bridge = EOCVSimIpcEngineBridge(ipcPort)
 
-        app = LWJGLPaperVisionApp(bridge, false)
+        if (remoteUi) {
+            val headlessApp = HeadlessRemoteUiApp(bridge, false)
+            visionGraph = headlessApp.visionGraph
+            configureVisionGraph(visionGraph)
+            headlessApp.run()
+        } else {
+            val app = LWJGLVisionGraphApp(bridge, false)
+            visionGraph = app.visionGraph
+            configureVisionGraph(visionGraph)
+            Application.launch(app)
+        }
 
-        app.visionGraph.onUpdate.once {
+        return 0
+    }
+
+    private fun configureVisionGraph(visionGraph: VisionGraph) {
+        visionGraph.onUpdate.once {
             if (queryProject) {
-                app.visionGraph.engineClient.sendMessage(GetCurrentProjectMessage().onResponseWith<JsonElementResponse> { response ->
+                visionGraph.engineClient.sendMessage(GetCurrentProjectMessage().onResponseWith<JsonElementResponse> { response ->
                     val json = response.value
 
-                    app.visionGraph.onUpdate.once {
-                        // v2 serialization attempt first
+                    visionGraph.onUpdate.once {
                         try {
-                            JsonCodec().decode(json, PaperVisionProject()).apply(app.visionGraph)
+                            JsonCodec().decode(json, PaperVisionProject()).apply(visionGraph)
                         } catch (e: Exception) {
                             logger.warn(
                                 "Failed to deserialize project with v2 format, falling back to v1 (will be automatically migrated to v2 on next save)",
                                 e
                             )
-
-                            // fall back to v1, this will be the last time this project
-                            // is deserialized with v1. After this, the project will be saved with v2.
-                            deserializeAndApply(Json.encodeToString(json), app.visionGraph)
+                            deserializeAndApply(Json.encodeToString(json), visionGraph)
                         }
 
-                        app.visionGraph.onUpdate.once {
-                            app.visionGraph.nodeEditor.onEditorChange {
-                                app.visionGraph.onUpdate.once {
-                                    val project = PaperVisionProject.from(app.visionGraph)
-                                    app.visionGraph.engineClient.sendMessage(
+                        visionGraph.onUpdate.once {
+                            visionGraph.nodeEditor.onEditorChange {
+                                visionGraph.onUpdate.once {
+                                    val project = PaperVisionProject.from(visionGraph)
+                                    visionGraph.engineClient.sendMessage(
                                         EditorChangeMessage(
                                             JsonCodec().encodeToJsonElement(project)
                                         )
@@ -101,20 +116,19 @@ class VisionGraphIpcMain : Callable<Int?> {
             }
         }
 
-        app.visionGraph.onInit.once {
+        visionGraph.onInit.once {
             val inputSourceWindow = InputSourceWindow(
-                app.visionGraph.engineClient
+                visionGraph.engineClient
             )
 
-            app.visionGraph.nodeEditor.streamWindowGroup.add(inputSourceWindow)
+            visionGraph.nodeEditor.streamWindowGroup.add(inputSourceWindow)
 
-            app.visionGraph.nodeEditor.options[FontAwesomeIcons.Save] = Option("mis_saveproject") {
-                app.visionGraph.engineClient.sendMessage(
+            visionGraph.nodeEditor.options[FontAwesomeIcons.Save] = Option("mis_saveproject") {
+                visionGraph.engineClient.sendMessage(
                     SaveCurrentProjectMessage(
-                        // save v2
-                        JsonCodec().encodeToJsonElement(PaperVisionProject.from(app.visionGraph))
+                        JsonCodec().encodeToJsonElement(PaperVisionProject.from(visionGraph))
                     ).onResponseWith<OkResponse> {
-                        app.visionGraph.onUpdate.once {
+                        visionGraph.onUpdate.once {
                             TooltipPopup("mis_projectsaved", 4.0).enable()
                         }
 
@@ -123,18 +137,14 @@ class VisionGraphIpcMain : Callable<Int?> {
                 )
             }
 
-            app.visionGraph.window.setCloseListener(::paperVisionUserCloseListener)
+            visionGraph.window.setCloseListener(::paperVisionUserCloseListener)
         }
-
-        Application.launch(app)
-
-        return 0
     }
 
     private fun paperVisionUserCloseListener(): Boolean {
         userCloseRequestsCount++
 
-        app.visionGraph.onUpdate.once {
+        visionGraph.onUpdate.once {
             openCloseConfirmDialog()
         }
 
@@ -146,10 +156,9 @@ class VisionGraphIpcMain : Callable<Int?> {
             userCloseRequestsCount = 0
 
             when (action) {
-                CloseConfirmWindow.Action.YES -> app.visionGraph.engineClient.sendMessage(
+                CloseConfirmWindow.Action.YES -> visionGraph.engineClient.sendMessage(
                     SaveCurrentProjectMessage(
-                        // save v2
-                        JsonCodec().encodeToJsonElement(PaperVisionProject.from(app.visionGraph))
+                        JsonCodec().encodeToJsonElement(PaperVisionProject.from(visionGraph))
                     ).onResponse { response: PaperVisionEngineMessageResponse? ->
                         if (response is OkResponse) {
                             exitProcess(0)
@@ -160,7 +169,7 @@ class VisionGraphIpcMain : Callable<Int?> {
                     }
                 )
 
-                CloseConfirmWindow.Action.NO -> app.visionGraph.engineClient.sendMessage(
+                CloseConfirmWindow.Action.NO -> visionGraph.engineClient.sendMessage(
                     DiscardCurrentRecoveryMessage().onResponse { response ->
                         if (response is OkResponse) {
                             exitProcess(0)

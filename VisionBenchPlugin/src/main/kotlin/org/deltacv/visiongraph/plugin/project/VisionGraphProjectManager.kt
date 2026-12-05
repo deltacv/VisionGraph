@@ -37,6 +37,10 @@ import org.deltacv.visiongraph.plugin.engine.message.EditorChangeMessage
 import org.deltacv.visiongraph.plugin.engine.message.GetCurrentProjectMessage
 import org.deltacv.visiongraph.plugin.engine.message.SaveCurrentProjectMessage
 import org.deltacv.visiongraph.plugin.gui.eocvsim.dialog.VisionGraphDialogFactory
+import org.deltacv.visiongraph.plugin.remoteui.browser.BrowserUiFrontend
+import org.deltacv.visiongraph.plugin.remoteui.skiko.SkikoDrawDataPanel
+import org.deltacv.visiongraph.remoteui.RemoteUiEventResponse
+import org.deltacv.visiongraph.remoteui.RemoteUiMessage
 import org.deltacv.visiongraph.plugin.previz.SinglePipelineCompiler
 import org.deltacv.visiongraph.plugin.project.recovery.RecoveredProject
 import org.deltacv.visiongraph.plugin.project.recovery.RecoveryDaemonProcessManager
@@ -379,24 +383,125 @@ class VisionGraphProjectManager(
         }
     }
 
-    fun openProject(project: VisionGraphProjectTree.TreeNode.Project) {
-        logger.info("Opening ${project.name}")
+    enum class UiMode {
+        SKIKO,
+        BROWSER,
+        LWJGL
+    }
 
-        currentPaperVisionProject = Json.decodeFromString<VisionGraphProject>(readProjectFile(project))
+    var uiMode: UiMode = UiMode.SKIKO
+
+    private val isProjectOpen = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun openProject(project: VisionGraphProjectTree.TreeNode.Project) {
+        if (!isProjectOpen.compareAndSet(false, true) || VisionGraphProcessRunner.isRunning) {
+            logger.warn("Ignoring duplicate openProject call for ${project.name}")
+            return
+        }
+
+        logger.info("Opening ${project.name} (uiMode=$uiMode)")
+
+        try {
+            currentPaperVisionProject = Json.decodeFromString<VisionGraphProject>(readProjectFile(project))
+
+            when (uiMode) {
+                UiMode.SKIKO -> openWithSkiko(project)
+                UiMode.BROWSER -> openWithBrowser(project)
+                UiMode.LWJGL -> openWithLwjgl()
+            }
+
+            currentProject = project
+        } catch (t: Throwable) {
+            isProjectOpen.set(false)
+            throw t
+        }
+    }
+
+    private fun openWithSkiko(project: VisionGraphProjectTree.TreeNode.Project) {
+        val engine = VisionGraphProcessRunner.paperVisionEngine
 
         SwingUtilities.invokeLater {
-            eocvSim.visualizerApi.frame!!.isVisible = false
+            val eocvFrame = eocvSim.visualizerApi.frame
+            eocvFrame?.isVisible = false
+
+            lateinit var editorFrame: javax.swing.JFrame
+            val skikoPanel = SkikoDrawDataPanel(
+                onTitleChanged = { title -> editorFrame.title = title },
+                onCloseRequested = { editorFrame.dispose() }
+            )
+
+            val windowIcon = runCatching {
+                VisionGraphProjectManager::class.java.getResourceAsStream("/ico/ico_ezv.png")?.use {
+                    javax.imageio.ImageIO.read(it)
+                }
+            }.getOrNull()
+
+            editorFrame = javax.swing.JFrame("VisionGraph - ${project.name}").apply {
+                defaultCloseOperation = javax.swing.WindowConstants.DO_NOTHING_ON_CLOSE
+                if (windowIcon != null) iconImage = windowIcon
+                background = java.awt.Color(0x14, 0x14, 0x17)
+                rootPane.border = null
+                setSize(1280, 720)
+                setLocationRelativeTo(eocvFrame)
+                contentPane = skikoPanel
+                addWindowListener(object : java.awt.event.WindowAdapter() {
+                    override fun windowClosing(e: java.awt.event.WindowEvent?) {
+                        engine.sendResponse(RemoteUiEventResponse(RemoteUiMessage.CloseRequest))
+                    }
+                })
+                isVisible = true
+            }
+
+            engine.attachFrontend(skikoPanel)
+
+            VisionGraphProcessRunner.onPaperVisionExit.once {
+                isProjectOpen.set(false)
+                engine.attachFrontend(null)
+                SwingUtilities.invokeLater {
+                    skikoPanel.dispose()
+                    editorFrame.dispose()
+                    eocvFrame?.isVisible = true
+                }
+            }
+
+            VisionGraphProcessRunner.execPaperVision(classpath, remoteUi = true)
+        }
+    }
+
+    private fun openWithBrowser(project: VisionGraphProjectTree.TreeNode.Project) {
+        val engine = VisionGraphProcessRunner.paperVisionEngine
+        val browserFrontend = BrowserUiFrontend().apply { start() }
+        engine.attachFrontend(browserFrontend)
+
+        SwingUtilities.invokeLater {
+            eocvSim.visualizerApi.frame?.isVisible = false
         }
 
         VisionGraphProcessRunner.onPaperVisionExit.once {
+            isProjectOpen.set(false)
+            engine.attachFrontend(null)
+            browserFrontend.stop()
             SwingUtilities.invokeLater {
-                eocvSim.visualizerApi.frame!!.isVisible = true
+                eocvSim.visualizerApi.frame?.isVisible = true
             }
         }
 
-        VisionGraphProcessRunner.execPaperVision(classpath)
+        VisionGraphProcessRunner.execPaperVision(classpath, remoteUi = true)
+    }
 
-        currentProject = project
+    private fun openWithLwjgl() {
+        SwingUtilities.invokeLater {
+            eocvSim.visualizerApi.frame?.isVisible = false
+        }
+
+        VisionGraphProcessRunner.onPaperVisionExit.once {
+            isProjectOpen.set(false)
+            SwingUtilities.invokeLater {
+                eocvSim.visualizerApi.frame?.isVisible = true
+            }
+        }
+
+        VisionGraphProcessRunner.execPaperVision(classpath, remoteUi = false)
     }
 
     fun saveCurrentProject(json: JsonElement) {

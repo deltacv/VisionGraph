@@ -8,7 +8,7 @@ This document details the startup mechanics, bootstrap sequence, frame execution
 
 ## High-Level Architecture
 
-VisionGraph is architected around an inversion-of-control lifecycle: the core application coordinator (`VisionGraph` in `VisionGraph/src/main/kotlin/org/deltacv/visiongraph/VisionGraph.kt`) does not own the main loop or graphics device context directly. Instead, it is hosted by a platform application wrapper (`LWJGLPaperVisionApp` in `LwjglPlatform/src/main/kotlin/org/deltacv/visiongraph/platform/lwjgl/LWJGLPaperVisionApp.kt`), which implements Dear ImGui's native application harness (`imgui.app.Application`).
+VisionGraph is architected around an inversion-of-control lifecycle: the core application coordinator (`VisionGraph` in `VisionGraph/src/main/kotlin/org/deltacv/visiongraph/VisionGraph.kt`) does not own the main loop or graphics device context directly. Instead, it is hosted by a platform application wrapper (`LWJGLVisionGraphApp` in `LwjglPlatform/src/main/kotlin/org/deltacv/visiongraph/platform/lwjgl/LWJGLPaperVisionApp.kt`), which implements Dear ImGui's native application harness (`imgui.app.Application`).
 
 ```
 LIFECYCLE FLOW:
@@ -64,9 +64,9 @@ LIFECYCLE FLOW:
 * **CLI Arguments**: Uses Picocli to parse:
   * `-i, --ipcport <port>`: The TCP port of the local WebSocket engine server hosted by VisionBench.
   * `-q, --queryproject`: Instructs the client to request the currently active project from the host on startup.
-* **Behavior**: Instantiates `EOCVSimIpcEngineBridge` connecting to the specified port, binds it to `LWJGLPaperVisionApp`, registers change listeners for project synchronization, and starts the render loop.
+* **Behavior**: Instantiates `EOCVSimIpcEngineBridge` connecting to the specified port, binds it to `LWJGLVisionGraphApp`, registers change listeners for project synchronization, and starts the render loop.
 
-### 3. Application Wrapper: `LWJGLPaperVisionApp`
+### 3. Application Wrapper: `LWJGLVisionGraphApp`
 * **File**: `LwjglPlatform/src/main/kotlin/org/deltacv/visiongraph/platform/lwjgl/LWJGLPaperVisionApp.kt`
 * **Role**: Subclasses `imgui.app.Application`. Implements:
   * `configure(config)`: Sets default window dimensions and title flags.
@@ -189,7 +189,7 @@ THREADING ARCHITECTURE:
 
 ## Design Decisions and Rationale
 
-### Why Decouple `VisionGraph` from `LWJGLPaperVisionApp`?
+### Why Decouple `VisionGraph` from `LWJGLVisionGraphApp`?
 By keeping `VisionGraph` purely dependent on abstract platform interfaces (`PlatformWindow`, `PlatformTextureFactory`), the entire editor engine is independent of LWJGL. It can theoretically be compiled against other rendering backends (e.g., a native Metal/Vulkan backend or an offscreen headless buffer for automated integration tests) without changing a single line of node editing or code generation logic.
 
 ### Why Isolate the Process in `VisionGraphIpcMain`?

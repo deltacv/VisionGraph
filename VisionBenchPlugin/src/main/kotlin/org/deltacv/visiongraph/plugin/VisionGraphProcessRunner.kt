@@ -54,7 +54,7 @@ object VisionGraphProcessRunner {
 
     private var currentJob: Future<*>? = null
 
-    fun execPaperVision(classpath: String) {
+    fun execPaperVision(classpath: String, remoteUi: Boolean = false) {
         if(isRunning) return
 
         isRunning = true
@@ -65,9 +65,13 @@ object VisionGraphProcessRunner {
             logger.info("Starting VisionGraph process...")
             logger.info("Classpath: $classpath")
 
-            val programParams = listOf("-q", "-i=${paperVisionEngine.server.port}")
+            val programParams = buildList {
+                add("-q")
+                add("-i=${paperVisionEngine.server.port}")
+                if (remoteUi) add("--remoteui")
+            }
 
-            val exitCode = if(SysUtil.OS == SysUtil.OperatingSystem.MACOS) {
+            val exitCode = if(!remoteUi && SysUtil.OS == SysUtil.OperatingSystem.MACOS) {
                 logger.info("Running on macOS, adding platform-specific flags")
 
                 val jvmArgs = listOf("-XstartOnFirstThread", "-Djava.awt.headless=true")
@@ -80,11 +84,13 @@ object VisionGraphProcessRunner {
                     programParams
                 )
             } else {
+                val jvmArgs = if (remoteUi) listOf("-Djava.awt.headless=true") else listOf()
                 JavaProcess.execClasspath(
                     VisionGraphIpcMain::class.java,
                     SLF4JIOReceiver(logger),
                     classpath,
-                    listOf(), programParams,
+                    jvmArgs,
+                    programParams,
                 )
             }
 
