@@ -35,7 +35,7 @@ class BrowserInputInjector(
     private val keyManager: KeyManager,
     private val wsServer: BrowserWebSocketServer,
     private val maxDpr: Float = 2.0f,
-    private val onClientHello: () -> Unit = {},
+    private val onClientHello: (BrowserMessage.Hello) -> Unit = {},
     private val onResizeFramebuffer: (pixelWidth: Int, pixelHeight: Int, cssWidth: Int, cssHeight: Int, dpr: Float) -> Unit
 ) {
     private val activePlatformKeys = mutableSetOf<Int>()
@@ -72,7 +72,7 @@ class BrowserInputInjector(
                     applyResize(msg.width, msg.height, msg.dpr)
                     lastCursorShape = ""
                     wsServer.sendTitle(window.title)
-                    onClientHello()
+                    onClientHello(msg)
                     hadInteractionThisFrame = true
                 }
                 is BrowserMessage.Resize -> {

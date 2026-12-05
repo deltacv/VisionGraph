@@ -23,13 +23,9 @@ import org.deltacv.visiongraph.engine.client.ByteMessageHandler
 import org.deltacv.visiongraph.engine.ByteMessages
 import org.deltacv.visiongraph.id.container.IdContext
 import org.deltacv.visiongraph.io.TextureProcessorQueue
-import org.deltacv.visiongraph.io.bytes
-import org.deltacv.visiongraph.io.scaleToFit
-import org.deltacv.visiongraph.platform.ColorSpace
 import org.deltacv.visiongraph.platform.PlatformTexture
 import org.deltacv.visiongraph.platform.animation.TimedTextureAnimation
 import org.deltacv.visiongraph.util.loggerForThis
-import java.awt.image.BufferedImage
 
 class ClientPrevizStream(
     val sessionName: String,
@@ -38,7 +34,7 @@ class ClientPrevizStream(
     val width: Int = 160,
     val height: Int = 120,
     val sizing: Sizing = Sizing.MINIMIZED,
-    val offlineImages: Array<BufferedImage>? = null,
+    val offlineImages: Array<String>? = null,
     val offlineImagesFps: Double = 1.0
 ) {
 
@@ -67,31 +63,18 @@ class ClientPrevizStream(
     }
 
     private fun initOfflineImages() {
-        if (offlineImages != null && offlineImages.isNotEmpty()) {
-            if (offlineImages.size == 1) {
-                var img = offlineImages[0]
+        val resources = offlineImages ?: return
+        if (resources.isEmpty()) return
 
-                if (img.width != width || img.height != height) {
-                    img = img.scaleToFit(width, height)
-                }
+        offlineTexture = if (resources.size == 1) {
+            textureQueue.textureFactory.create(resources[0])
+        } else {
+            val textures = resources.map { resource ->
+                textureQueue.textureFactory.create(resource)
+            }.toTypedArray()
 
-                offlineTexture = textureQueue.textureFactory.create(width, height, img.bytes(), ColorSpace.BGR)
-            } else {
-                val textures = mutableListOf<PlatformTexture>()
-
-                for (image in offlineImages) {
-                    var img = image
-
-                    if (img.width != width || img.height != height) {
-                        img = img.scaleToFit(width, height)
-                    }
-
-                    textures.add(textureQueue.textureFactory.create(width, height, img.bytes(), ColorSpace.RGB))
-                }
-
-                offlineTexture = TimedTextureAnimation(offlineImagesFps, textures.toTypedArray()).apply {
-                    enable()
-                }
+            TimedTextureAnimation(offlineImagesFps, textures).apply {
+                enable()
             }
         }
     }

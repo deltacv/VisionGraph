@@ -21,7 +21,6 @@ package org.deltacv.visiongraph.platform.browser.webgl
 import imgui.ImDrawData
 import imgui.ImVec4
 import org.deltacv.visiongraph.platform.browser.net.BinaryFrameHeader
-import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Arrays
 
@@ -31,9 +30,9 @@ import java.util.Arrays
  */
 class DrawDataSerializer(initialCapacity: Int = 256 * 1024) {
 
-    data class SerializedFrame(
-        val buffer: ByteArray,
-        val totalSize: Int
+    class SerializedFrame(
+        var buffer: ByteArray = ByteArray(0),
+        var totalSize: Int = 0
     )
 
     private var currentBuffer = ByteArray(initialCapacity)
@@ -41,6 +40,7 @@ class DrawDataSerializer(initialCapacity: Int = 256 * 1024) {
     private var previousSize = -1
 
     private val reusableClipRect = ImVec4()
+    private val reusableFrame = SerializedFrame()
     private val isNativeLittleEndian: Byte =
         if (ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN) 1 else 0
 
@@ -60,66 +60,69 @@ class DrawDataSerializer(initialCapacity: Int = 256 * 1024) {
 
         ensureCapacity(neededBytes)
 
-        val bb = ByteBuffer.wrap(currentBuffer, 0, neededBytes).order(ByteOrder.BIG_ENDIAN)
-        bb.put(BinaryFrameHeader.TYPE_DRAW_DATA)
-        bb.putLong(0L) // frameId filled by BrowserWebSocketServer
-        bb.putFloat(drawData.displayPosX)
-        bb.putFloat(drawData.displayPosY)
-        bb.putFloat(drawData.displaySizeX)
-        bb.putFloat(drawData.displaySizeY)
-        bb.put(idxSize.toByte())
-        bb.put(isNativeLittleEndian)
-        bb.putInt(listsCount)
+        val buf = currentBuffer
+        var pos = 0
+
+        buf[pos++] = BinaryFrameHeader.TYPE_DRAW_DATA
+        BinaryFrameHeader.putLongBE(buf, pos, 0L); pos += 8 // frameId filled by BrowserWebSocketServer
+        BinaryFrameHeader.putFloatBE(buf, pos, drawData.displayPosX); pos += 4
+        BinaryFrameHeader.putFloatBE(buf, pos, drawData.displayPosY); pos += 4
+        BinaryFrameHeader.putFloatBE(buf, pos, drawData.displaySizeX); pos += 4
+        BinaryFrameHeader.putFloatBE(buf, pos, drawData.displaySizeY); pos += 4
+        buf[pos++] = idxSize.toByte()
+        buf[pos++] = isNativeLittleEndian
+        BinaryFrameHeader.putIntBE(buf, pos, listsCount); pos += 4
 
         for (i in 0 until listsCount) {
             val vtxBuf = drawData.getCmdListVtxBufferData(i)
             val vtxBytes = vtxBuf.remaining()
             val cmdCount = drawData.getCmdListCmdBufferSize(i)
 
-            val vtxHeaderPos = bb.position()
-            bb.putInt(vtxBytes)
-            bb.putInt(0) // idxBytes placeholder
-            bb.putInt(cmdCount)
+            val headerPos = pos
+            BinaryFrameHeader.putIntBE(buf, pos, vtxBytes); pos += 4
+            pos += 4 // idxBytes filled after getCmdListIdxBufferData
+            BinaryFrameHeader.putIntBE(buf, pos, cmdCount); pos += 4
 
-            val vtxDataPos = bb.position()
-            vtxBuf.get(currentBuffer, vtxDataPos, vtxBytes)
-            bb.position(vtxDataPos + vtxBytes)
+            // Read vtxBuf before calling getCmdListIdxBufferData because imgui-java reuses the same ByteBuffer wrapper
+            vtxBuf.get(buf, pos, vtxBytes)
+            pos += vtxBytes
 
             val idxBuf = drawData.getCmdListIdxBufferData(i)
             val idxBytes = idxBuf.remaining()
-            ByteBuffer.wrap(currentBuffer, vtxHeaderPos + 4, 4).order(ByteOrder.BIG_ENDIAN).putInt(idxBytes)
+            BinaryFrameHeader.putIntBE(buf, headerPos + 4, idxBytes)
 
-            val idxDataPos = bb.position()
-            idxBuf.get(currentBuffer, idxDataPos, idxBytes)
-            bb.position(idxDataPos + idxBytes)
+            idxBuf.get(buf, pos, idxBytes)
+            pos += idxBytes
 
             for (j in 0 until cmdCount) {
                 drawData.getCmdListCmdBufferClipRect(reusableClipRect, i, j)
-                bb.putFloat(reusableClipRect.x)
-                bb.putFloat(reusableClipRect.y)
-                bb.putFloat(reusableClipRect.z)
-                bb.putFloat(reusableClipRect.w)
-                bb.putLong(drawData.getCmdListCmdBufferTextureId(i, j))
-                bb.putInt(drawData.getCmdListCmdBufferVtxOffset(i, j))
-                bb.putInt(drawData.getCmdListCmdBufferIdxOffset(i, j))
-                bb.putInt(drawData.getCmdListCmdBufferElemCount(i, j))
+                BinaryFrameHeader.putFloatBE(buf, pos, reusableClipRect.x); pos += 4
+                BinaryFrameHeader.putFloatBE(buf, pos, reusableClipRect.y); pos += 4
+                BinaryFrameHeader.putFloatBE(buf, pos, reusableClipRect.z); pos += 4
+                BinaryFrameHeader.putFloatBE(buf, pos, reusableClipRect.w); pos += 4
+                BinaryFrameHeader.putLongBE(buf, pos, drawData.getCmdListCmdBufferTextureId(i, j)); pos += 8
+                BinaryFrameHeader.putIntBE(buf, pos, drawData.getCmdListCmdBufferVtxOffset(i, j)); pos += 4
+                BinaryFrameHeader.putIntBE(buf, pos, drawData.getCmdListCmdBufferIdxOffset(i, j)); pos += 4
+                BinaryFrameHeader.putIntBE(buf, pos, drawData.getCmdListCmdBufferElemCount(i, j)); pos += 4
             }
         }
 
-        val totalSize = bb.position()
+        val totalSize = pos
 
         // Compare skipping bytes [1..8] (frameId placeholder)
         val changed = force || previousSize != totalSize ||
-            Arrays.mismatch(previousBuffer, 9, previousSize, currentBuffer, 9, totalSize) >= 0
+            Arrays.mismatch(previousBuffer, 9, previousSize, buf, 9, totalSize) >= 0
 
         if (!changed) return null
 
-        val sent = currentBuffer
+        val sent = buf
         currentBuffer = previousBuffer
         previousBuffer = sent
         previousSize = totalSize
 
-        return SerializedFrame(sent, totalSize)
+        reusableFrame.buffer = sent
+        reusableFrame.totalSize = totalSize
+        return reusableFrame
     }
 
     private fun ensureCapacity(needed: Int) {

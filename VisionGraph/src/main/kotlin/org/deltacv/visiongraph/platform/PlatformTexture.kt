@@ -41,8 +41,18 @@ abstract class PlatformTexture : DrawableIdElementBase<PlatformTexture>() {
     abstract fun setJpeg(bytes: ByteArray)
     abstract fun setJpeg(bytes: ByteBuffer)
 
+    open fun setJpeg(bytes: ByteArray, size: Int) = setJpeg(ByteBuffer.wrap(bytes, 0, size))
+
     override fun draw() {
         ImGui.image(textureId, width.toFloat(), height.toFloat())
+    }
+
+    fun drawFit(maxWidth: Int, maxHeight: Int) {
+        val scale = minOf(
+            maxWidth.toFloat() / width.coerceAtLeast(1),
+            maxHeight.toFloat() / height.coerceAtLeast(1)
+        )
+        ImGui.image(textureId, width * scale, height * scale)
     }
 
     override fun restore() {

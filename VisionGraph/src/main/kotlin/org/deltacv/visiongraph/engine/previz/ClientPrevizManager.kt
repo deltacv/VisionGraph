@@ -29,7 +29,6 @@ import org.deltacv.visiongraph.engine.client.message.PrevizStartMessage
 import org.deltacv.visiongraph.engine.client.message.PrevizStopMessage
 import org.deltacv.visiongraph.engine.client.response.OkResponse
 import org.deltacv.visiongraph.engine.client.response.PrevizStatisticsResponse
-import org.deltacv.visiongraph.io.bufferedImageFromResource
 import org.deltacv.visiongraph.util.ElapsedTime
 import org.deltacv.visiongraph.util.event.PaperEventHandler
 import org.deltacv.visiongraph.util.loggerForThis
@@ -42,8 +41,8 @@ class ClientPrevizManager(
 ) {
 
     val offlineImages = arrayOf(
-        bufferedImageFromResource("/img/TechnicalDifficulties.png"),
-        bufferedImageFromResource("/img/PleaseHangOn.png")
+        "/img/TechnicalDifficulties.png",
+        "/img/PleaseHangOn.png"
     )
 
     var previzName: String? = null

@@ -38,42 +38,34 @@ class WebGlTextureFactory(
         const val FONT_ATLAS_TEXTURE_ID = 1L
     }
 
-    private sealed interface TextureSnapshot {
-        val textureId: Long
-        val width: Int
-        val height: Int
-        val linearFilter: Boolean
-
-        class Raw(
-            override val textureId: Long,
-            override val width: Int,
-            override val height: Int,
-            override val linearFilter: Boolean,
-            val channels: Int,
-            val pixels: ByteArray
-        ) : TextureSnapshot
-
-        class Jpeg(
-            override val textureId: Long,
-            override val width: Int,
-            override val height: Int,
-            override val linearFilter: Boolean,
-            val jpegBytes: ByteArray
-        ) : TextureSnapshot
-    }
+    /**
+     * Holds a pre-framed WebSocket packet (`[header | payload]`) so both live uploads
+     * and [replayAllTextures] send directly without copying or per-frame allocations.
+     */
+    private class TextureSnapshot(
+        var packet: ByteArray,
+        var packetSize: Int
+    )
 
     private val nextId = AtomicLong(2L)
     private val liveTextures = ConcurrentHashMap<Long, TextureSnapshot>()
 
-    fun registerFontAtlas(width: Int, height: Int, rgbaBytes: ByteArray) {
-        val snap = TextureSnapshot.Raw(
+    fun registerFontAtlas(width: Int, height: Int, rgbaPixels: ByteBuffer) {
+        val payloadLength = rgbaPixels.remaining()
+        val packetSize = BinaryFrameHeader.TEXTURE_RAW_HEADER_SIZE + payloadLength
+        val packet = ByteArray(packetSize)
+        BinaryFrameHeader.writeTextureRawHeader(
+            dst = packet,
             textureId = FONT_ATLAS_TEXTURE_ID,
             width = width,
             height = height,
-            linearFilter = true,
             channels = 4,
-            pixels = rgbaBytes
+            linearFilter = true,
+            payloadLength = payloadLength
         )
+        rgbaPixels.slice().get(packet, BinaryFrameHeader.TEXTURE_RAW_HEADER_SIZE, payloadLength)
+
+        val snap = TextureSnapshot(packet, packetSize)
         liveTextures[FONT_ATLAS_TEXTURE_ID] = snap
         sendSnapshot(snap)
     }
@@ -88,26 +80,8 @@ class WebGlTextureFactory(
     }
 
     private fun sendSnapshot(snap: TextureSnapshot) {
-        when (snap) {
-            is TextureSnapshot.Raw -> wsServer.sendBinaryPacket(
-                BinaryFrameHeader.writeTextureRaw(
-                    textureId = snap.textureId,
-                    width = snap.width,
-                    height = snap.height,
-                    channels = snap.channels,
-                    linearFilter = snap.linearFilter,
-                    pixels = snap.pixels
-                )
-            )
-            is TextureSnapshot.Jpeg -> wsServer.sendBinaryPacket(
-                BinaryFrameHeader.writeTextureJpeg(
-                    textureId = snap.textureId,
-                    width = snap.width,
-                    height = snap.height,
-                    linearFilter = snap.linearFilter,
-                    jpegBytes = snap.jpegBytes
-                )
-            )
+        synchronized(snap) {
+            wsServer.sendBinaryPacket(ByteBuffer.wrap(snap.packet, 0, snap.packetSize))
         }
     }
 
@@ -135,11 +109,13 @@ class WebGlTextureFactory(
     }
 
     override fun createFromJpegBytes(bytes: ByteBuffer): PlatformTexture {
-        val copy = ByteArray(bytes.remaining())
-        bytes.slice().get(copy)
-
+        val len = bytes.remaining()
         val (w, h) = MemoryStack.stackPush().use { stack ->
-            val buf = stack.malloc(copy.size).put(copy).flip()
+            val buf = if (bytes.isDirect) {
+                bytes.slice()
+            } else {
+                stack.malloc(len).put(bytes.slice()).flip()
+            }
             val comp = stack.mallocInt(1)
             val wPtr = stack.mallocInt(1)
             val hPtr = stack.mallocInt(1)
@@ -151,7 +127,7 @@ class WebGlTextureFactory(
 
         val id = nextId.getAndIncrement()
         val tex = WebGlTexture(id, w, h)
-        tex.setJpeg(copy)
+        tex.setJpeg(bytes)
         return tex
     }
 
@@ -161,8 +137,43 @@ class WebGlTextureFactory(
         override val height: Int
     ) : PlatformTexture() {
 
-        private var reusableUploadBytes = ByteArray(width * height * 4)
+        private val snapshot = TextureSnapshot(
+            packet = ByteArray(BinaryFrameHeader.TEXTURE_RAW_HEADER_SIZE + width * height * 4),
+            packetSize = 0
+        )
         private var deleted = false
+
+        private fun ensurePacketCapacity(needed: Int) {
+            if (snapshot.packet.size < needed) {
+                snapshot.packet = ByteArray(needed)
+            }
+        }
+
+        private fun swizzleInPlace(buf: ByteArray, offset: Int, length: Int, colorSpace: ColorSpace) {
+            when (colorSpace) {
+                ColorSpace.BGR -> {
+                    var i = offset
+                    val end = offset + length
+                    while (i < end) {
+                        val b = buf[i]
+                        buf[i] = buf[i + 2]
+                        buf[i + 2] = b
+                        i += 3
+                    }
+                }
+                ColorSpace.BGRA -> {
+                    var i = offset
+                    val end = offset + length
+                    while (i < end) {
+                        val b = buf[i]
+                        buf[i] = buf[i + 2]
+                        buf[i + 2] = b
+                        i += 4
+                    }
+                }
+                ColorSpace.RGB, ColorSpace.RGBA -> Unit
+            }
+        }
 
         override fun set(bytes: ByteArray, colorSpace: ColorSpace) {
             if (deleted) return
@@ -172,100 +183,100 @@ class WebGlTextureFactory(
                 "Buffer too small (expected >= $expectedSize, got ${bytes.size})"
             }
 
-            if (reusableUploadBytes.size < expectedSize) {
-                reusableUploadBytes = ByteArray(expectedSize)
-            }
-
-            when (colorSpace) {
-                ColorSpace.RGB, ColorSpace.RGBA -> {
-                    System.arraycopy(bytes, 0, reusableUploadBytes, 0, expectedSize)
-                }
-                ColorSpace.BGR -> {
-                    var i = 0
-                    while (i < expectedSize) {
-                        reusableUploadBytes[i] = bytes[i + 2]
-                        reusableUploadBytes[i + 1] = bytes[i + 1]
-                        reusableUploadBytes[i + 2] = bytes[i]
-                        i += 3
-                    }
-                }
-                ColorSpace.BGRA -> {
-                    var i = 0
-                    while (i < expectedSize) {
-                        reusableUploadBytes[i] = bytes[i + 2]
-                        reusableUploadBytes[i + 1] = bytes[i + 1]
-                        reusableUploadBytes[i + 2] = bytes[i]
-                        reusableUploadBytes[i + 3] = bytes[i + 3]
-                        i += 4
-                    }
-                }
-            }
-
-            val snap = TextureSnapshot.Raw(
-                textureId = textureId,
-                width = width,
-                height = height,
-                linearFilter = false,
-                channels = channels,
-                pixels = reusableUploadBytes.copyOf(expectedSize)
-            )
-            liveTextures[textureId] = snap
-
-            wsServer.sendBinaryPacket(
-                BinaryFrameHeader.writeTextureRaw(
+            val totalSize = BinaryFrameHeader.TEXTURE_RAW_HEADER_SIZE + expectedSize
+            synchronized(snapshot) {
+                ensurePacketCapacity(totalSize)
+                val packet = snapshot.packet
+                BinaryFrameHeader.writeTextureRawHeader(
+                    dst = packet,
                     textureId = textureId,
                     width = width,
                     height = height,
                     channels = channels,
                     linearFilter = false,
-                    pixels = reusableUploadBytes,
                     payloadLength = expectedSize
                 )
-            )
+                System.arraycopy(bytes, 0, packet, BinaryFrameHeader.TEXTURE_RAW_HEADER_SIZE, expectedSize)
+                swizzleInPlace(packet, BinaryFrameHeader.TEXTURE_RAW_HEADER_SIZE, expectedSize, colorSpace)
+                snapshot.packetSize = totalSize
+                liveTextures[textureId] = snapshot
+                wsServer.sendBinaryPacket(ByteBuffer.wrap(packet, 0, totalSize))
+            }
         }
 
         override fun set(bytes: ByteBuffer, colorSpace: ColorSpace) {
             if (deleted) return
-            val expectedSize = width * height * colorSpace.channels
+            val channels = colorSpace.channels
+            val expectedSize = width * height * channels
             require(bytes.remaining() == expectedSize) {
                 "Buffer size mismatch (expected $expectedSize, got ${bytes.remaining()})"
             }
-            if (reusableUploadBytes.size < expectedSize) {
-                reusableUploadBytes = ByteArray(expectedSize)
+
+            val totalSize = BinaryFrameHeader.TEXTURE_RAW_HEADER_SIZE + expectedSize
+            synchronized(snapshot) {
+                ensurePacketCapacity(totalSize)
+                val packet = snapshot.packet
+                BinaryFrameHeader.writeTextureRawHeader(
+                    dst = packet,
+                    textureId = textureId,
+                    width = width,
+                    height = height,
+                    channels = channels,
+                    linearFilter = false,
+                    payloadLength = expectedSize
+                )
+                bytes.slice().get(packet, BinaryFrameHeader.TEXTURE_RAW_HEADER_SIZE, expectedSize)
+                swizzleInPlace(packet, BinaryFrameHeader.TEXTURE_RAW_HEADER_SIZE, expectedSize, colorSpace)
+                snapshot.packetSize = totalSize
+                liveTextures[textureId] = snapshot
+                wsServer.sendBinaryPacket(ByteBuffer.wrap(packet, 0, totalSize))
             }
-            val slice = bytes.slice()
-            slice.get(reusableUploadBytes, 0, expectedSize)
-            set(reusableUploadBytes, colorSpace)
         }
 
-        override fun setJpeg(bytes: ByteArray) {
-            if (deleted) return
-            val snap = TextureSnapshot.Jpeg(
-                textureId = textureId,
-                width = width,
-                height = height,
-                linearFilter = false,
-                jpegBytes = bytes.copyOf()
-            )
-            liveTextures[textureId] = snap
+        override fun setJpeg(bytes: ByteArray) = setJpeg(bytes, bytes.size)
 
-            wsServer.sendBinaryPacket(
-                BinaryFrameHeader.writeTextureJpeg(
+        override fun setJpeg(bytes: ByteArray, size: Int) {
+            if (deleted) return
+            val len = size.coerceIn(0, bytes.size)
+            val totalSize = BinaryFrameHeader.TEXTURE_JPEG_HEADER_SIZE + len
+            synchronized(snapshot) {
+                ensurePacketCapacity(totalSize)
+                val packet = snapshot.packet
+                BinaryFrameHeader.writeTextureJpegHeader(
+                    dst = packet,
                     textureId = textureId,
                     width = width,
                     height = height,
                     linearFilter = false,
-                    jpegBytes = bytes
+                    payloadLength = len
                 )
-            )
+                System.arraycopy(bytes, 0, packet, BinaryFrameHeader.TEXTURE_JPEG_HEADER_SIZE, len)
+                snapshot.packetSize = totalSize
+                liveTextures[textureId] = snapshot
+                wsServer.sendBinaryPacket(ByteBuffer.wrap(packet, 0, totalSize))
+            }
         }
 
         override fun setJpeg(bytes: ByteBuffer) {
             if (deleted) return
             val len = bytes.remaining()
-            val copy = ByteArray(len)
-            bytes.slice().get(copy)
-            setJpeg(copy)
+            val totalSize = BinaryFrameHeader.TEXTURE_JPEG_HEADER_SIZE + len
+            synchronized(snapshot) {
+                ensurePacketCapacity(totalSize)
+                val packet = snapshot.packet
+                BinaryFrameHeader.writeTextureJpegHeader(
+                    dst = packet,
+                    textureId = textureId,
+                    width = width,
+                    height = height,
+                    linearFilter = false,
+                    payloadLength = len
+                )
+                bytes.slice().get(packet, BinaryFrameHeader.TEXTURE_JPEG_HEADER_SIZE, len)
+                snapshot.packetSize = totalSize
+                liveTextures[textureId] = snapshot
+                wsServer.sendBinaryPacket(ByteBuffer.wrap(packet, 0, totalSize))
+            }
         }
 
         override fun delete() {

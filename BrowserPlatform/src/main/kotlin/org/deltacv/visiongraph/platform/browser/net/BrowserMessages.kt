@@ -22,7 +22,6 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 val BrowserProtocolJson = Json {
     classDiscriminator = "type"
@@ -32,19 +31,60 @@ val BrowserProtocolJson = Json {
 
 object BinaryFrameHeader {
     const val HEADER_SIZE = 21
+    const val TEXTURE_RAW_HEADER_SIZE = 23
+    const val TEXTURE_JPEG_HEADER_SIZE = 22
     const val TYPE_JPEG_FULL: Byte = 0x01
     const val TYPE_DRAW_DATA: Byte = 0x02
     const val TYPE_TEXTURE_RAW: Byte = 0x03
     const val TYPE_TEXTURE_JPEG: Byte = 0x04
     const val TYPE_TEXTURE_DELETE: Byte = 0x05
 
+    fun putIntBE(dst: ByteArray, offset: Int, value: Int) {
+        dst[offset] = (value ushr 24).toByte()
+        dst[offset + 1] = (value ushr 16).toByte()
+        dst[offset + 2] = (value ushr 8).toByte()
+        dst[offset + 3] = value.toByte()
+    }
+
+    fun putLongBE(dst: ByteArray, offset: Int, value: Long) {
+        dst[offset] = (value ushr 56).toByte()
+        dst[offset + 1] = (value ushr 48).toByte()
+        dst[offset + 2] = (value ushr 40).toByte()
+        dst[offset + 3] = (value ushr 32).toByte()
+        dst[offset + 4] = (value ushr 24).toByte()
+        dst[offset + 5] = (value ushr 16).toByte()
+        dst[offset + 6] = (value ushr 8).toByte()
+        dst[offset + 7] = value.toByte()
+    }
+
+    fun putFloatBE(dst: ByteArray, offset: Int, value: Float) {
+        putIntBE(dst, offset, java.lang.Float.floatToRawIntBits(value))
+    }
+
     fun write(buffer: ByteArray, frameId: Long, width: Int, height: Int, payloadLength: Int) {
-        val bb = ByteBuffer.wrap(buffer, 0, HEADER_SIZE).order(ByteOrder.BIG_ENDIAN)
-        bb.put(TYPE_JPEG_FULL)
-        bb.putLong(frameId)
-        bb.putInt(width)
-        bb.putInt(height)
-        bb.putInt(payloadLength)
+        buffer[0] = TYPE_JPEG_FULL
+        putLongBE(buffer, 1, frameId)
+        putIntBE(buffer, 9, width)
+        putIntBE(buffer, 13, height)
+        putIntBE(buffer, 17, payloadLength)
+    }
+
+    fun writeTextureRawHeader(
+        dst: ByteArray,
+        textureId: Long,
+        width: Int,
+        height: Int,
+        channels: Int,
+        linearFilter: Boolean,
+        payloadLength: Int
+    ) {
+        dst[0] = TYPE_TEXTURE_RAW
+        putLongBE(dst, 1, textureId)
+        putIntBE(dst, 9, width)
+        putIntBE(dst, 13, height)
+        dst[17] = channels.toByte()
+        dst[18] = if (linearFilter) 1.toByte() else 0.toByte()
+        putIntBE(dst, 19, payloadLength)
     }
 
     fun writeTextureRaw(
@@ -56,17 +96,26 @@ object BinaryFrameHeader {
         pixels: ByteArray,
         payloadLength: Int = pixels.size
     ): ByteBuffer {
-        val bb = ByteBuffer.allocate(23 + payloadLength).order(ByteOrder.BIG_ENDIAN)
-        bb.put(TYPE_TEXTURE_RAW)
-        bb.putLong(textureId)
-        bb.putInt(width)
-        bb.putInt(height)
-        bb.put(channels.toByte())
-        bb.put(if (linearFilter) 1.toByte() else 0.toByte())
-        bb.putInt(payloadLength)
-        bb.put(pixels, 0, payloadLength)
-        bb.flip()
-        return bb
+        val out = ByteArray(TEXTURE_RAW_HEADER_SIZE + payloadLength)
+        writeTextureRawHeader(out, textureId, width, height, channels, linearFilter, payloadLength)
+        System.arraycopy(pixels, 0, out, TEXTURE_RAW_HEADER_SIZE, payloadLength)
+        return ByteBuffer.wrap(out)
+    }
+
+    fun writeTextureJpegHeader(
+        dst: ByteArray,
+        textureId: Long,
+        width: Int,
+        height: Int,
+        linearFilter: Boolean,
+        payloadLength: Int
+    ) {
+        dst[0] = TYPE_TEXTURE_JPEG
+        putLongBE(dst, 1, textureId)
+        putIntBE(dst, 9, width)
+        putIntBE(dst, 13, height)
+        dst[17] = if (linearFilter) 1.toByte() else 0.toByte()
+        putIntBE(dst, 18, payloadLength)
     }
 
     fun writeTextureJpeg(
@@ -77,24 +126,17 @@ object BinaryFrameHeader {
         jpegBytes: ByteArray,
         payloadLength: Int = jpegBytes.size
     ): ByteBuffer {
-        val bb = ByteBuffer.allocate(22 + payloadLength).order(ByteOrder.BIG_ENDIAN)
-        bb.put(TYPE_TEXTURE_JPEG)
-        bb.putLong(textureId)
-        bb.putInt(width)
-        bb.putInt(height)
-        bb.put(if (linearFilter) 1.toByte() else 0.toByte())
-        bb.putInt(payloadLength)
-        bb.put(jpegBytes, 0, payloadLength)
-        bb.flip()
-        return bb
+        val out = ByteArray(TEXTURE_JPEG_HEADER_SIZE + payloadLength)
+        writeTextureJpegHeader(out, textureId, width, height, linearFilter, payloadLength)
+        System.arraycopy(jpegBytes, 0, out, TEXTURE_JPEG_HEADER_SIZE, payloadLength)
+        return ByteBuffer.wrap(out)
     }
 
     fun writeTextureDelete(textureId: Long): ByteBuffer {
-        val bb = ByteBuffer.allocate(9).order(ByteOrder.BIG_ENDIAN)
-        bb.put(TYPE_TEXTURE_DELETE)
-        bb.putLong(textureId)
-        bb.flip()
-        return bb
+        val out = ByteArray(9)
+        out[0] = TYPE_TEXTURE_DELETE
+        putLongBE(out, 1, textureId)
+        return ByteBuffer.wrap(out)
     }
 }
 
@@ -114,7 +156,8 @@ sealed interface BrowserMessage {
         val width: Int,
         val height: Int,
         val dpr: Float = 1f,
-        val preferredRenderMode: String = "webgl"
+        val preferredRenderMode: String = "webgl",
+        val configJson: String? = null
     ) : BrowserMessage
 
     @Serializable
@@ -220,6 +263,12 @@ sealed interface BrowserMessage {
     @SerialName("clipboardSet")
     data class ClipboardSet(
         val text: String
+    ) : BrowserMessage
+
+    @Serializable
+    @SerialName("saveConfig")
+    data class SaveConfig(
+        val configJson: String
     ) : BrowserMessage
 
     @Serializable

@@ -179,7 +179,7 @@ class BrowserWebSocketServer(
         if (!client.isOpen) return
 
         val frameId = frameIdCounter.incrementAndGet()
-        ByteBuffer.wrap(buffer, 1, 8).order(java.nio.ByteOrder.BIG_ENDIAN).putLong(frameId)
+        BinaryFrameHeader.putLongBE(buffer, 1, frameId)
         inFlightFrames.incrementAndGet()
         lastFrameSentAtMs = System.currentTimeMillis()
 
@@ -204,6 +204,10 @@ class BrowserWebSocketServer(
 
     override fun sendClipboardSet(text: String) {
         sendJson(BrowserMessage.ClipboardSet(text))
+    }
+
+    fun sendConfig(configJson: String) {
+        sendJson(BrowserMessage.SaveConfig(configJson))
     }
 
     override fun sendSaveFile(

@@ -21,6 +21,7 @@ package org.deltacv.visiongraph.platform.browser
 import imgui.ImGui
 import imgui.flag.ImGuiConfigFlags
 import org.deltacv.visiongraph.VisionGraph
+import org.deltacv.visiongraph.editor.modal.IntroModalWindow
 import org.deltacv.visiongraph.engine.bridge.PaperVisionEngineBridge
 import org.deltacv.visiongraph.platform.browser.input.BrowserInputInjector
 import org.deltacv.visiongraph.platform.browser.net.BrowserHttpServer
@@ -117,10 +118,15 @@ class BrowserVisionGraphApp(
         renderBackend = createRenderBackend()
         wsServer.activeRenderMode = renderBackend.modeName
 
+        val configManager = BrowserPlatformConfigManager { configJson ->
+            wsServer.sendConfig(configJson)
+        }
+
         val setup = platformSetup("Browser-${renderBackend.modeName}") {
             window = browserWindow
             textureFactory = renderBackend.textureFactory
             keys = BrowserKeys
+            config = configManager
             showWelcomeWindow = this@BrowserVisionGraphApp.showWelcomeWindow
             engineBridge = bridge
         }
@@ -150,7 +156,17 @@ class BrowserVisionGraphApp(
                 keyManager = visionGraph.keyManager,
                 wsServer = wsServer,
                 maxDpr = maxDpr,
-                onClientHello = { renderBackend.onClientHello(wsServer) }
+                onClientHello = { hello ->
+                    renderBackend.onClientHello(wsServer)
+                    if (configManager.applyRemoteConfig(hello.configJson)) {
+                        val cfg = configManager.data
+                        visionGraph.changeLanguage(cfg.lang)
+                        visionGraph.windows.filterIsInstance<IntroModalWindow>().forEach {
+                            it.choosingLanguage = cfg.shouldAskForLang
+                        }
+                        wsServer.forceNextFrame = true
+                    }
+                }
             ) { pixelW, pixelH, _, _, _ ->
                 renderBackend.onResize(pixelW, pixelH)
                 wsServer.forceNextFrame = true

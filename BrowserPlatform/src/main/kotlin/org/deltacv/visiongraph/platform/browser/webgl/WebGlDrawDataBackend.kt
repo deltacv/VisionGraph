@@ -32,7 +32,7 @@ import org.deltacv.visiongraph.util.loggerForThis
  * directly to the browser's WebGL2 renderer (requires zero server-side OpenGL/EGL/GLFW).
  */
 class WebGlDrawDataBackend(
-    private val wsServer: BrowserWebSocketServer
+    wsServer: BrowserWebSocketServer
 ) : BrowserRenderBackend {
 
     companion object {
@@ -54,11 +54,11 @@ class WebGlDrawDataBackend(
     override fun initAfterVisionGraph(visionGraph: VisionGraph) {
         val w = ImInt()
         val h = ImInt()
-        val pixels = ImGui.getIO().fonts.getTexDataAsRGBA32(w, h)
-        val rgbaBytes = ByteArray(pixels.remaining())
-        pixels.get(rgbaBytes)
-        ImGui.getIO().fonts.setTexID(WebGlTextureFactory.FONT_ATLAS_TEXTURE_ID)
-        webGlTextureFactory.registerFontAtlas(w.get(), h.get(), rgbaBytes)
+        val fonts = ImGui.getIO().fonts
+        val pixels = fonts.getTexDataAsRGBA32(w, h)
+        fonts.setTexID(WebGlTextureFactory.FONT_ATLAS_TEXTURE_ID)
+        webGlTextureFactory.registerFontAtlas(w.get(), h.get(), pixels)
+        fonts.clearTexData()
         logger.info("Built ImGui font atlas ({}x{}) for WebGL streaming", w.get(), h.get())
     }
 

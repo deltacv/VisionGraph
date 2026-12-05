@@ -19,7 +19,7 @@
 package org.deltacv.visiongraph.editor.modal
 
 import imgui.ImGui
-import imgui.ImVec2
+import imgui.flag.ImGuiStyleVar
 import imgui.flag.ImGuiWindowFlags
 import org.deltacv.visiongraph.editor.NodeEditor
 import org.deltacv.visiongraph.editor.menu.GuidedTourWindow
@@ -27,7 +27,6 @@ import org.deltacv.visiongraph.gui.Window
 import org.deltacv.visiongraph.gui.compose.dsl.immediateCompose
 import org.deltacv.visiongraph.gui.compose.property.type.Text
 import org.deltacv.visiongraph.gui.font.Font
-import org.deltacv.visiongraph.io.resourceToString
 import org.deltacv.visiongraph.util.event.PaperEventHandler
 import org.deltacv.visiongraph.util.flags
 
@@ -44,7 +43,6 @@ class IntroModalWindow(
         ImGuiWindowFlags.NoCollapse
     )
 
-    private val imguiFont = Font.find("default", 20f)
     private val monoFont = Font.find("jetbrains-mono", 28f)
     private val titleFont = Font.find("calcutta", 28f)
 
@@ -52,25 +50,25 @@ class IntroModalWindow(
 
     val onDontShowAgain = PaperEventHandler("IntroModalWindow-OnDontShowAgain")
 
-    private var choosingLanguage = chooseLanguage
+    var choosingLanguage = chooseLanguage
 
-    companion object {
-        val icon = resourceToString("/ico/ico_ezv.txt")
-        val iconLogo = resourceToString("/ico/ico_ezv_logo.txt")
+    override fun preDrawContents() {
+        val style = ImGui.getStyle()
+        val padX = (ImGui.getMainViewport().sizeX * 0.02f).coerceIn(14f, 28f)
+        val padY = if (choosingLanguage) style.windowPaddingY else 14f
+        ImGui.pushStyleVar(ImGuiStyleVar.WindowPadding, padX, padY)
+    }
+
+    override fun postDrawContents() {
+        ImGui.popStyleVar()
     }
 
     override fun nextWindowSizeConstraints() = responsiveSizeConstraints(
-        preferredMaxWidth = 820f,
+        preferredMaxWidth = 940f,
         minWidth = 300f,
         widthFraction = 0.90f,
-        heightFraction = 0.90f
+        heightFraction = 0.88f
     )
-
-    private fun measureTextWidth(text: String, font: Font, fontSize: Float = font.size): Float {
-        return font.use(fontSize) {
-            ImGui.calcTextSize(text).x
-        }
-    }
 
     private fun saveLanguageSelection(lang: String) {
         nodeEditor.visionGraph.changeLanguage(lang)
@@ -84,18 +82,13 @@ class IntroModalWindow(
     }
 
     override fun drawContents() {
-        val (_, maxSize) = nextWindowSizeConstraints()
-        val composeWidth = (maxSize.x - ImGui.getStyle().windowPaddingX * 2f).coerceAtLeast(220f)
-        val composeSize = ImVec2(composeWidth, ImGui.getContentRegionAvail().y)
-
-        immediateCompose(composeSize) {
-            val bodyFontSize = (availableWidth * 0.023f).coerceIn(14f, 18f)
-            val buttonFontSize = (availableWidth * 0.022f).coerceIn(14f, 17f)
+        immediateCompose(constrainedComposeSize()) {
+            val bodyFontSize = (availableWidth * 0.022f).coerceIn(14f, 17f)
+            val buttonFontSize = (availableWidth * 0.021f).coerceIn(14f, 16.5f)
 
             if (choosingLanguage) {
-                spacer(height = 8f)
                 wrappedText(Text("mis_welcomelanguage", monoFont, bodyFontSize), alignment = 0.5)
-                spacer(height = 14f)
+                spacer(height = 10f)
 
                 flowRow(alignment = 0.5, spacing = 12.0, lineSpacing = 8.0) {
                     button(Text("lan_en", monoFont, buttonFontSize)) {
@@ -105,25 +98,9 @@ class IntroModalWindow(
                         saveLanguageSelection("es")
                     }
                 }
-                spacer(height = 8f)
             } else {
                 spacer(height = 8f)
-
-                val fullBannerBaseWidth = measureTextWidth(icon, imguiFont, imguiFont.size)
-                val fitBannerSize = (availableWidth * 0.94f / fullBannerBaseWidth) * imguiFont.size
-
-                if (fitBannerSize >= 7.0f) {
-                    alignedText(Text(icon, imguiFont, fitBannerSize.coerceAtMost(13.5f)), 0.5)
-                } else {
-                    val logoBaseWidth = measureTextWidth(iconLogo, imguiFont, imguiFont.size)
-                    val fitLogoSize = ((availableWidth * 0.55f / logoBaseWidth) * imguiFont.size).coerceIn(12f, 22f)
-                    if (measureTextWidth(iconLogo, imguiFont, fitLogoSize) <= availableWidth) {
-                        alignedText(Text(iconLogo, imguiFont, fitLogoSize), 0.5)
-                    } else {
-                        wrappedText(Text("VisionGraph", titleFont, (availableWidth * 0.08f).coerceIn(20f, 32f)), alignment = 0.5)
-                    }
-                }
-
+                visionGraphBanner(monoFont, titleFont)
                 spacer(height = 14f)
 
                 wrappedText(Text("mis_welcome1", monoFont, bodyFontSize), alignment = 0.5)

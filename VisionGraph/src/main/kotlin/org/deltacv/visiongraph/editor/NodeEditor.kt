@@ -255,18 +255,41 @@ class NodeEditor(val visionGraph: VisionGraph, private val keyManager: KeyManage
 
         optionsButton = OptionsButtonWindow(options)
 
+        val baseFontAwesome = Font.find("font-awesome")
+        val cornerButtons = listOf(nodeListButton, optionsButton, sourceCodeExportButton, playButton)
+
+        fun computeButtonExtent(): Float {
+            val ref = minOf(size.x, size.y).coerceAtLeast(360f)
+            return (ref * 0.092f).coerceIn(56f, 86f)
+        }
+
         val group = WindowGroup(
             nodeListButton, optionsButton, sourceCodeExportButton, playButton,
             direction = LayoutDirection.RIGHT_TO_LEFT,
-            spacing = 25f,
-            sizingMode = SizingMode.GridFixed(ImVec2(90f, 95f))
+            spacing = 18f,
+            sizingMode = SizingMode.GridFixed {
+                val extent = computeButtonExtent()
+                ImVec2(extent, extent)
+            }
         )
 
         group.enable()
 
+        var lastButtonExtent = -1f
         onDraw {
+            val extent = computeButtonExtent()
+            if (extent != lastButtonExtent) {
+                lastButtonExtent = extent
+                group.spacing = (extent * 0.25f).coerceIn(12f, 24f)
+                val scaledIconFont = baseFontAwesome.sized(extent * 0.52f)
+                for (btn in cornerButtons) {
+                    btn.buttonFont = scaledIconFont
+                }
+            }
+
+            val margin = (extent * 0.40f).coerceIn(18f, 36f)
             group.position = ImVec2(
-                size.x - 40f, size.y - nodeListButton.size.y - 40f
+                size.x - margin, size.y - extent - margin
             )
         }
     }

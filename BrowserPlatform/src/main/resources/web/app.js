@@ -35,6 +35,23 @@
         }
     }
 
+    const CONFIG_COOKIE_NAME = "visiongraph_config";
+
+    function getCookie(name) {
+        const prefix = name + "=";
+        const parts = document.cookie ? document.cookie.split("; ") : [];
+        for (const part of parts) {
+            if (part.startsWith(prefix)) {
+                return decodeURIComponent(part.substring(prefix.length));
+            }
+        }
+        return null;
+    }
+
+    function setCookie(name, value, maxAgeSeconds = 31536000) {
+        document.cookie = `${name}=${encodeURIComponent(value)}; path=/; max-age=${maxAgeSeconds}; SameSite=Lax`;
+    }
+
     function sendJson(obj) {
         if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify(obj));
@@ -74,7 +91,8 @@
                 width: Math.max(1, Math.round(rect.width)),
                 height: Math.max(1, Math.round(rect.height)),
                 dpr,
-                preferredRenderMode
+                preferredRenderMode,
+                configJson: getCookie(CONFIG_COOKIE_NAME)
             });
             canvas.focus();
         };
@@ -213,6 +231,11 @@
             case "clipboardSet":
                 if (navigator.clipboard && navigator.clipboard.writeText) {
                     navigator.clipboard.writeText(msg.text).catch(() => {});
+                }
+                break;
+            case "saveConfig":
+                if (typeof msg.configJson === "string") {
+                    setCookie(CONFIG_COOKIE_NAME, msg.configJson);
                 }
                 break;
             case "saveFile":

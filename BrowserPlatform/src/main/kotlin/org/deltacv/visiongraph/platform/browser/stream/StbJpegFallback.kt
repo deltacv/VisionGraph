@@ -22,12 +22,47 @@ import org.deltacv.mackjpeg.PixelFormat
 import org.lwjgl.stb.STBIWriteCallback
 import org.lwjgl.stb.STBImageWrite.stbi_write_jpg_to_func
 import org.lwjgl.system.MemoryUtil
+import java.nio.ByteBuffer
 
 /**
  * Zero-dynamic-allocation JPEG fallback using LWJGL STB ImageWrite.
  * Writes directly into [outBuffer] starting at [headerOffset].
  */
 object StbJpegFallback {
+
+    private class ThreadState {
+        var nativeIn: ByteBuffer? = null
+        var capacity: Int = 0
+        var outBuffer: ByteArray = ByteArray(0)
+        var writePos: Int = 0
+        var overflow: Boolean = false
+
+        val callback: STBIWriteCallback = STBIWriteCallback.create { _, data, size ->
+            if (writePos + size > outBuffer.size) {
+                overflow = true
+                return@create
+            }
+            MemoryUtil.memByteBuffer(data, size).get(outBuffer, writePos, size)
+            writePos += size
+        }
+
+        fun ensureNativeInput(needed: Int): ByteBuffer {
+            val current = nativeIn
+            if (current != null && capacity >= needed) {
+                current.clear()
+                return current
+            }
+            if (current != null) {
+                MemoryUtil.memFree(current)
+            }
+            val allocated = MemoryUtil.memAlloc(needed)
+            nativeIn = allocated
+            capacity = needed
+            return allocated
+        }
+    }
+
+    private val threadState = ThreadLocal.withInitial { ThreadState() }
 
     fun encodeRgb(
         rgbBytes: ByteArray,
@@ -49,26 +84,29 @@ object StbJpegFallback {
     ): Int {
         val channels = if (pixelFormat == PixelFormat.GRAY) 1 else 3
         val pixelSize = width * height * channels
-        val nativeIn = MemoryUtil.memAlloc(pixelSize)
-        var writePos = headerOffset
-        var overflow = false
 
-        val callback = STBIWriteCallback.create { _, data, size ->
-            if (writePos + size > outBuffer.size) {
-                overflow = true
-                return@create
-            }
-            MemoryUtil.memByteBuffer(data, size).get(outBuffer, writePos, size)
-            writePos += size
-        }
+        val state = threadState.get()
+        val nativeIn = state.ensureNativeInput(pixelSize)
+        state.outBuffer = outBuffer
+        state.writePos = headerOffset
+        state.overflow = false
 
         return try {
             nativeIn.put(pixelBytes, 0, pixelSize).flip()
-            val ok = stbi_write_jpg_to_func(callback, 0L, width, height, channels, nativeIn, quality.coerceIn(1, 100)) != 0
-            if (ok && !overflow) writePos - headerOffset else 0
+            val ok = stbi_write_jpg_to_func(
+                state.callback,
+                0L,
+                width,
+                height,
+                channels,
+                nativeIn,
+                quality.coerceIn(1, 100)
+            ) != 0
+            if (ok && !state.overflow) state.writePos - headerOffset else 0
         } finally {
-            callback.free()
-            MemoryUtil.memFree(nativeIn)
+            state.outBuffer = EMPTY_BYTES
         }
     }
+
+    private val EMPTY_BYTES = ByteArray(0)
 }

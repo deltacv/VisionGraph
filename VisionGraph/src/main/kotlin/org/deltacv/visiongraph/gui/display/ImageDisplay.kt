@@ -34,7 +34,7 @@ class ImageDisplay(
     private val hoverTimer = ElapsedTime()
 
     override fun draw() {
-        clientPrevizStream.textureOf(id)?.draw()
+        clientPrevizStream.textureOf(id)?.drawFit(clientPrevizStream.width, clientPrevizStream.height)
 
         if(ImGui.isItemHovered()) {
             if(hoverTimer.seconds >= 0.5) {

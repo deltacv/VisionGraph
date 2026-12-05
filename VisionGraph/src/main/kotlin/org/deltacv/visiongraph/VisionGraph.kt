@@ -38,6 +38,7 @@ import org.deltacv.visiongraph.gui.Window
 import org.deltacv.visiongraph.gui.display.ImageDisplay
 import org.deltacv.visiongraph.editor.NodeEditor
 import org.deltacv.visiongraph.editor.modal.IntroModalWindow
+import org.deltacv.visiongraph.editor.modal.compactLogoText
 import org.deltacv.visiongraph.gui.font.Font
 import org.deltacv.visiongraph.gui.font.FontAwesomeIcons
 import org.deltacv.visiongraph.gui.font.FontManager
@@ -119,7 +120,7 @@ class VisionGraph(
     lateinit var defaultFont: Font
 
     fun init() = containers.withContext {
-        logger.info("-- Starting VisionGraph v${BuildInfo.VERSION_STRING} --\n\n${IntroModalWindow.iconLogo}\n")
+        logger.info("-- Starting VisionGraph v${BuildInfo.VERSION_STRING} --\n\n${compactLogoText}\n")
         logger.info("Using the ${platformSetupCallback.name} platform")
 
         initPlatform()

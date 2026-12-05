@@ -90,7 +90,7 @@ class TextureProcessorQueue(
 
         if (existing.width == future.width && existing.height == future.height) {
             if (future.jpeg) {
-                existing.setJpeg(future.data)
+                existing.setJpeg(future.data, future.dataSize)
             } else {
                 existing.set(future.data, future.colorSpace)
             }
