@@ -6,7 +6,7 @@ plugins {
 apply from: '../build.common.gradle'
 
 dependencies {
-    api project(":LwjglPlatform")
+    api project(":LwjglCore")
 
     runtimeOnly "io.github.spair:imgui-java-natives-linux:$imgui_version"
     runtimeOnly "io.github.spair:imgui-java-natives-windows:$imgui_version"

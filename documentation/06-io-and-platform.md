@@ -8,7 +8,7 @@ VisionGraph is engineered to be portable and resilient against GPU threading dea
 
 ## High-Level Architecture
 
-The platform layer separates hardware/OS dependencies in `LwjglPlatform` from the business logic in `VisionGraph`:
+The platform layer separates hardware/OS dependencies in `LwjglCore` from the business logic in `VisionGraph`:
 
 ```
 +-------------------------------------------------------------+
@@ -21,7 +21,7 @@ The platform layer separates hardware/OS dependencies in `LwjglPlatform` from th
                                |
                                v
 +-------------------------------------------------------------+
-| LWJGL Concrete Implementation (LwjglPlatform Module)        |
+| LWJGL Concrete Implementation (LwjglCore Module)        |
 | - GlfwWindow (GLFW native handle wrapper)                   |
 | - OpenGLTextureFactory & OpenGLTexture (OpenGL 2D textures) |
 | - GlfwKeys (GLFW scancode mappings)                         |
@@ -125,7 +125,7 @@ Shortcuts registered via `keyManager.addShortcut(...)` support configurable type
 
 ## Window Operations Queue: `GlfwWindow`
 
-* **File**: `LwjglPlatform/src/main/kotlin/org/deltacv/visiongraph/platform/lwjgl/glfw/GlfwWindow.kt`
+* **File**: `LwjglCore/src/main/kotlin/org/deltacv/visiongraph/platform/lwjgl/glfw/GlfwWindow.kt`
 
 Modifying GLFW window properties (changing window title, resizing, centering, or requesting focus) must also happen on the thread owning the GLFW event loop.
 

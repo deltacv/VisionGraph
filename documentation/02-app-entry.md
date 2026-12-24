@@ -8,7 +8,7 @@ This document details the startup mechanics, bootstrap sequence, frame execution
 
 ## High-Level Architecture
 
-VisionGraph is architected around an inversion-of-control lifecycle: the core application coordinator (`VisionGraph` in `VisionGraph/src/main/kotlin/org/deltacv/visiongraph/VisionGraph.kt`) does not own the main loop or graphics device context directly. Instead, it is hosted by a platform application wrapper (`LWJGLVisionGraphApp` in `LwjglPlatform/src/main/kotlin/org/deltacv/visiongraph/platform/lwjgl/LWJGLPaperVisionApp.kt`), which implements Dear ImGui's native application harness (`imgui.app.Application`).
+VisionGraph is architected around an inversion-of-control lifecycle: the core application coordinator (`VisionGraph` in `VisionGraph/src/main/kotlin/org/deltacv/visiongraph/VisionGraph.kt`) does not own the main loop or graphics device context directly. Instead, it is hosted by a platform application wrapper (`LWJGLVisionGraphApp` in `LwjglCore/src/main/kotlin/org/deltacv/visiongraph/platform/lwjgl/LWJGLPaperVisionApp.kt`), which implements Dear ImGui's native application harness (`imgui.app.Application`).
 
 ```
 LIFECYCLE FLOW:
@@ -54,7 +54,7 @@ LIFECYCLE FLOW:
 ## Main Components and Entry Points
 
 ### 1. Standalone Entry: `AppMain.kt`
-* **File**: `LwjglPlatform/Standalone/src/main/kotlin/org/deltacv/visiongraph/platform/lwjgl/AppMain.kt`
+* **File**: `LwjglCore/Standalone/src/main/kotlin/org/deltacv/visiongraph/platform/lwjgl/AppMain.kt`
 * **Execution**: Run via `./gradlew runEv` or executing `org.deltacv.visiongraph.platform.lwjgl.AppMain`.
 * **Behavior**: Instantiates `LWJGLPaperVisionApp(bridge = null, showWelcomeWindow = true)` and hands control to `Application.launch(...)`. When `bridge` is null, the platform defaults to `NoOpPaperVisionEngineBridge`.
 
@@ -67,7 +67,7 @@ LIFECYCLE FLOW:
 * **Behavior**: Instantiates `EOCVSimIpcEngineBridge` connecting to the specified port, binds it to `LWJGLVisionGraphApp`, registers change listeners for project synchronization, and starts the render loop.
 
 ### 3. Application Wrapper: `LWJGLVisionGraphApp`
-* **File**: `LwjglPlatform/src/main/kotlin/org/deltacv/visiongraph/platform/lwjgl/LWJGLPaperVisionApp.kt`
+* **File**: `LwjglCore/src/main/kotlin/org/deltacv/visiongraph/platform/lwjgl/LWJGLPaperVisionApp.kt`
 * **Role**: Subclasses `imgui.app.Application`. Implements:
   * `configure(config)`: Sets default window dimensions and title flags.
   * `initImGui(config)`: Intercepts ImGui initialization and invokes `visionGraph.init()`.

@@ -18,13 +18,43 @@
 
 package org.deltacv.visiongraph.plugin.project
 
+import org.deltacv.eocvsim.sandbox.nio.SandboxFileSystem
 import java.nio.file.Path
-import kotlin.io.path.isDirectory
-import kotlin.io.path.name
+import java.util.Locale
+import java.util.stream.Collectors
 
-class VisionGraphProjectTree(val rootPath: Path) {
+class VisionGraphProjectTree(
+    val fs: SandboxFileSystem,
+    val rootPath: Path
+) {
 
-    val rootTree = scanDeep(rootPath)
+    companion object {
+        val GRAPH_EXTENSIONS = setOf("paperproj", "pvproj")
+        val IGNORED_DIRS = setOf(".git", ".gradle", ".idea", ".vscode", "build", "out", "bin")
+
+        fun isGraphFileName(fileName: String): Boolean {
+            val dot = fileName.lastIndexOf('.')
+            if (dot <= 0) return false
+            val ext = fileName.substring(dot + 1).lowercase(Locale.ROOT)
+            return ext in GRAPH_EXTENSIONS
+        }
+
+        fun stripGraphExtension(fileName: String): String {
+            for (ext in GRAPH_EXTENSIONS) {
+                val suffix = ".$ext"
+                if (fileName.endsWith(suffix, ignoreCase = true)) {
+                    return fileName.dropLast(suffix.length)
+                }
+            }
+            return fileName
+        }
+    }
+
+    val rootTree: TreeNode.Folder = if (fs.exists(rootPath) && fs.isDirectory(rootPath)) {
+        scanDeep(rootPath, isRoot = true)
+    } else {
+        TreeNode.Folder("", emptyList())
+    }
 
     // returns a list of all projects in the tree by their path string
     val projects by lazy { getAllProjects(rootTree) }
@@ -94,22 +124,30 @@ class VisionGraphProjectTree(val rootPath: Path) {
         }
     }
 
-    private fun scanDeep(path: Path): TreeNode.Folder {
-        val tree = mutableListOf<TreeNode>()
+    private fun scanDeep(path: Path, isRoot: Boolean = false): TreeNode.Folder {
+        val folderName = if (isRoot) "" else (path.fileName?.toString() ?: "")
+        val children = mutableListOf<TreeNode>()
 
-        rootPath.fileSystem.provider().newDirectoryStream(path) { true }.use { stream ->
-            for (entry in stream) {
-                if(entry.name.startsWith(".")) continue // skip hidden files and folders
+        val entries = fs.list(path).use { stream ->
+            stream.collect(Collectors.toList())
+        }.sortedBy { it.fileName?.toString()?.lowercase(Locale.ROOT) ?: "" }
 
-                if (entry.isDirectory()) {
-                    tree.add(scanDeep(entry))
-                } else {
-                    tree.add(TreeNode.Project(entry.name))
+        for (entry in entries) {
+            val entryName = entry.fileName?.toString() ?: continue
+            if (entryName.startsWith(".")) continue // skip hidden files and folders
+
+            if (fs.isDirectory(entry)) {
+                if (entryName in IGNORED_DIRS) continue
+                val subFolder = scanDeep(entry, isRoot = false)
+                if (subFolder.nodes.isNotEmpty()) {
+                    children.add(subFolder)
                 }
+            } else if (isGraphFileName(entryName)) {
+                children.add(TreeNode.Project(entryName))
             }
         }
 
-        return TreeNode.Folder(path.name, tree)
+        return TreeNode.Folder(folderName, children)
     }
 
     sealed class TreeNode(val name: String) {

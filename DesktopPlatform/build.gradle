@@ -7,7 +7,7 @@ plugins {
 apply from: '../build.common.gradle'
 
 dependencies {
-    api project(":LwjglPlatform")
+    api project(":LwjglCore")
 
     compileOnly "org.jetbrains.kotlin:kotlin-stdlib"
 

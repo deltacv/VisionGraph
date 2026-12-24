@@ -19,9 +19,12 @@
 package org.deltacv.visiongraph.plugin.project
 
 import com.github.serivesmejia.eocvsim.util.SysUtil
-import com.github.serivesmejia.eocvsim.util.extension.removeFromEnd
 import org.deltacv.common.util.loggerForThis
 import org.deltacv.eocvsim.plugin.api.EOCVSimApi
+import org.deltacv.eocvsim.plugin.api.PipelineManagerApi
+import org.deltacv.eocvsim.plugin.api.PluginProxyTarget
+import org.deltacv.eocvsim.plugin.api.WorkspaceActionResult
+import org.deltacv.eocvsim.plugin.api.WorkspaceCloseGuard
 import org.deltacv.eocvsim.sandbox.nio.SandboxFileSystem
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -47,26 +50,23 @@ import org.deltacv.visiongraph.plugin.project.recovery.RecoveryDaemonProcessMana
 import org.deltacv.visiongraph.plugin.project.recovery.RecoveryData
 import org.deltacv.visiongraph.util.event.PaperEventHandler
 import org.deltacv.visiongraph.util.hashCodeString
+import org.deltacv.visiongraph.util.toValidIdentifier
 import org.openftc.easyopencv.OpenCvPipeline
 import java.awt.Window
 import java.io.File
 import java.io.FileNotFoundException
 import java.lang.ref.WeakReference
-import java.nio.charset.StandardCharsets
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Path
-import java.nio.file.StandardOpenOption
 import java.time.Instant
 import javax.swing.JFileChooser
 import javax.swing.JOptionPane
 import javax.swing.SwingUtilities
 import javax.swing.filechooser.FileNameExtensionFilter
-import kotlin.io.path.exists
-import kotlin.io.path.pathString
-import kotlin.io.path.readText
 
 class VisionGraphProjectManager(
     val classpath: String,
-    val fileSystem: SandboxFileSystem,
+    val pluginFileSystem: SandboxFileSystem,
     val engine: EOCVSimIpcEngine,
     val plugin: VisionGraphPlugin,
     val eocvSim: EOCVSimApi,
@@ -77,13 +77,31 @@ class VisionGraphProjectManager(
             File(defaultPaperVisionFolderPath + File.separator + "papervision_recovery").apply { mkdir() }
     }
 
-    val root: Path = fileSystem.getPath("")
+    val projectFs: SandboxFileSystem
+        get() = eocvSim.workspaceApi.projectFileSystem
 
-    val latestSourceFolder: Path = root.resolve(".latest_source")
+    val projectRoot: Path
+        get() = projectFs.getPath("/")
+
+    /**
+     * Relative directory inside the project where new VisionGraph files are created.
+     * Reads "graphs" from eocvsim_workspace.json -> plugins["deltacv:VisionGraph"].paths["graphs"],
+     * defaulting to "visiongraph" for hybrid projects or "." if graphs already sit at root.
+     */
+    val graphsRelativeRoot: String
+        get() = eocvSim.workspaceApi.getPluginConfig()?.paths?.get("graphs")
+            ?.trim()?.trim('/')?.ifEmpty { "." }
+            ?: "visiongraph"
+
+    private val workspaceKey: String
+        get() = "${eocvSim.workspaceApi.projectName}_${projectFs.hash}".replace(Regex("[^A-Za-z0-9_.-]"), "_")
+
+    private val latestSourceFolder: Path
+        get() = pluginFileSystem.getPath("/.latest_source", workspaceKey)
 
     val onMainUpdate = eocvSim.mainLoopHook
 
-    var projectTree = VisionGraphProjectTree(root)
+    var projectTree = VisionGraphProjectTree(projectFs, projectRoot)
         private set
 
     var projects = listOf<VisionGraphProjectTree.TreeNode.Project>()
@@ -96,13 +114,14 @@ class VisionGraphProjectManager(
         private set
 
     val previewPipelines = mutableListOf<WeakReference<Class<out OpenCvPipeline>>>()
+    private val registeredGraphClasses = mutableListOf<Class<*>>()
 
     fun paperVisionProjectFrom(
         project: VisionGraphProjectTree.TreeNode.Project,
         tree: JsonElement
     ) = VisionGraphProject(
         Instant.now().toEpochMilli(),
-        findProjectFolderPath(project)!!.pathString,
+        findProjectFolderPath(project)?.toString() ?: "",
         project.name,
         tree
     )
@@ -126,14 +145,16 @@ class VisionGraphProjectManager(
                             continue
                         }
 
-                        val projectPath = fileSystem.getPath(recoveredProject.originalProjectPath)
+                        val (scope, rawPath) = parseScopedProjectPath(recoveredProject.originalProjectPath)
+                        if (scope != null && scope != eocvSim.workspaceApi.projectName) {
+                            continue
+                        }
 
-                        if (projectPath.exists()) {
+                        val projectPath = projectFs.getPath(rawPath)
+
+                        if (projectFs.exists(projectPath)) {
                             val project = try {
-                                Json.decodeFromString<VisionGraphProject>(String(
-                                    fileSystem.readAllBytes(projectPath),
-                                    StandardCharsets.UTF_8
-                                ))
+                                Json.decodeFromString<VisionGraphProject>(projectFs.readText(projectPath))
                             } catch (e: Exception) {
                                 logger.warn("Failed to read project file for phased recovery, deleting", e)
                                 file.delete()
@@ -145,6 +166,8 @@ class VisionGraphProjectManager(
                             if (recoveredProject.date > project.timestamp) {
                                 add(recoveredProject)
                                 logger.info("Asking for recovered project ${recoveredProject.originalProjectPath} from ${recoveredProject.date}")
+                            } else {
+                                file.delete()
                             }
                         } else {
                             file.delete()
@@ -177,13 +200,68 @@ class VisionGraphProjectManager(
                 sendRecoveryProject(currentProject!!, message.json)
             }
         }
+
+        // Prevent switching/closing the active VisionBench project while VisionGraph editor is open
+        eocvSim.workspaceApi.registerCloseGuard(WorkspaceCloseGuard { _ ->
+            if (VisionGraphProcessRunner.isRunning) {
+                if (eocvSim.runtimeMode == EOCVSimApi.RuntimeMode.DESKTOP) {
+                    SwingUtilities.invokeLater {
+                        JOptionPane.showMessageDialog(
+                            eocvSim.visualizerApi.frame,
+                            "Please save and close the active VisionGraph editor window before switching or closing the project.",
+                            "VisionGraph Editor Running",
+                            JOptionPane.WARNING_MESSAGE
+                        )
+                    }
+                }
+                false
+            } else {
+                true
+            }
+        })
+
+        // React to project switches (New Project / Open Project / Close Project)
+        eocvSim.workspaceApi.onWorkspaceChangeHook {
+            closeCurrentProject()
+            refresh()
+            plugin.checkRecoveryOnMainLoop()
+        }
+
+        // React to external file additions/renames/deletions on disk (git pull, explorer, etc.)
+        eocvSim.workspaceApi.onWorkspaceFilesChangeHook {
+            val changed = eocvSim.workspaceApi.lastChangedPaths
+            if (changed.isEmpty() || changed.any { VisionGraphProjectTree.isGraphFileName(it.fileName?.toString() ?: "") }) {
+                refresh()
+            }
+        }
+
+        VisionGraphProcessRunner.onPaperVisionExit {
+            syncGraphsToPipelineManager()
+        }
+    }
+
+    private fun ensurePluginWorkspaceConfig() {
+        if (eocvSim.workspaceApi.isDefaultWorkspace) return
+        if (eocvSim.workspaceApi.getPluginConfig()?.paths?.get("graphs") == null) {
+            eocvSim.workspaceApi.updatePluginConfig { cfg ->
+                cfg.enabled = true
+                cfg.paths.putIfAbsent("graphs", "visiongraph")
+            }
+        }
+    }
+
+    private fun defaultTargetFolder(path: String): String {
+        val trimmed = path.trim().trim('/')
+        if (trimmed.isNotEmpty()) return trimmed
+        return if (graphsRelativeRoot == ".") "" else graphsRelativeRoot
     }
 
     fun refresh() {
-        projectTree = VisionGraphProjectTree(root)
+        projectTree = VisionGraphProjectTree(projectFs, projectRoot)
         projects = recursiveSearchProjects(projectTree.rootTree)
 
         onRefresh.run()
+        syncGraphsToPipelineManager()
     }
 
     private fun recursiveSearchProjects(root: VisionGraphProjectTree.TreeNode.Folder): List<VisionGraphProjectTree.TreeNode.Project> {
@@ -207,18 +285,18 @@ class VisionGraphProjectManager(
     fun importProjectAsk(ancestor: Window) {
         SwingUtilities.invokeLater {
             JFileChooser().apply {
-                fileFilter = FileNameExtensionFilter("VisionGraph Project (.paperproj)", "paperproj")
+                fileFilter = FileNameExtensionFilter("VisionGraph Project (.paperproj, .pvproj)", "paperproj", "pvproj")
 
                 if (showSaveDialog(ancestor) == JFileChooser.APPROVE_OPTION) {
                     VisionGraphDialogFactory.displayNewProjectDialog(
                         ancestor,
                         projectTree.projects,
                         projectTree.folders,
-                        selectedFile.name.removeFromEnd(".paperproj")
+                        VisionGraphProjectTree.stripGraphExtension(selectedFile.name)
                     ) { projectGroup, projectName ->
                         try {
                             importProject(projectGroup ?: "", projectName, selectedFile)
-                        } catch (e: java.nio.file.FileAlreadyExistsException) {
+                        } catch (e: FileAlreadyExistsException) {
                             throw e // new project dialog will handle this
                         } catch (e: Exception) {
                             JOptionPane.showMessageDialog(
@@ -236,7 +314,9 @@ class VisionGraphProjectManager(
                             JOptionPane.YES_NO_OPTION,
                             JOptionPane.WARNING_MESSAGE
                         ).takeIf { it == JOptionPane.YES_OPTION }?.run {
-                            requestOpenProject(findProject(projectGroup ?: "", "$projectName.paperproj")!!)
+                            findProject(defaultTargetFolder(projectGroup ?: ""), "$projectName.paperproj")?.let {
+                                requestOpenProject(it)
+                            }
                         }
                     }
                 }
@@ -250,7 +330,7 @@ class VisionGraphProjectManager(
                 ancestor,
                 projectTree.projects,
                 projectTree.folders,
-                "${project.name.removeFromEnd(".paperproj")} (Copy)"
+                "${VisionGraphProjectTree.stripGraphExtension(project.name)} (Copy)"
             ) { projectGroup, projectName ->
                 try {
                     cloneProject(projectGroup ?: "", projectName, project)
@@ -272,10 +352,104 @@ class VisionGraphProjectManager(
                     JOptionPane.YES_NO_OPTION,
                     JOptionPane.WARNING_MESSAGE
                 ).takeIf { it == JOptionPane.YES_OPTION }?.run {
-                    requestOpenProject(findProject(projectGroup ?: "", "$projectName.paperproj")!!)
+                    findProject(defaultTargetFolder(projectGroup ?: ""), "$projectName.paperproj")?.let {
+                        requestOpenProject(it)
+                    }
                 }
             }
         }
+    }
+
+    /**
+     * Headless-safe project creation for declarative WorkspaceActionDescriptor.onSubmit.
+     * Returns true if created, false if the name is invalid or already exists.
+     */
+    fun createNewProject(targetFs: SandboxFileSystem, rawName: String): Boolean {
+        val trimmed = rawName.trim()
+        if (trimmed.isEmpty()) return false
+
+        val baseName = VisionGraphProjectTree.stripGraphExtension(trimmed)
+        if (baseName.isBlank()) return false
+
+        val fileName = if (VisionGraphProjectTree.isGraphFileName(trimmed)) trimmed else "$baseName.paperproj"
+
+        ensurePluginWorkspaceConfig()
+
+        val effectivePath = defaultTargetFolder("")
+        val root = targetFs.getPath("/")
+        val projectPath = if (effectivePath.isEmpty()) root else root.resolve(effectivePath)
+        targetFs.createDirectories(projectPath)
+
+        val projectFile = projectPath.resolve(fileName)
+        if (targetFs.exists(projectFile)) return false
+
+        targetFs.writeText(
+            projectFile,
+            Json.encodeToString(
+                VisionGraphProject(
+                    Instant.now().toEpochMilli(),
+                    effectivePath,
+                    baseName,
+                    JsonObject(emptyMap())
+                )
+            ),
+            createParents = true
+        )
+
+        refresh()
+        return true
+    }
+
+    /**
+     * Headless-safe project import from uploaded bytes for declarative WorkspaceActionDescriptor.onSubmit.
+     * Returns the imported file name on success, or null if invalid or already exists.
+     */
+    fun importProjectBytes(
+        targetFs: SandboxFileSystem,
+        originalFilename: String,
+        bytes: ByteArray,
+        targetNameOverride: String? = null
+    ): String? {
+        if (bytes.isEmpty() || !VisionGraphProjectTree.isGraphFileName(originalFilename)) return null
+
+        val decoded = try {
+            Json.decodeFromString<VisionGraphProject>(bytes.toString(Charsets.UTF_8))
+        } catch (e: Exception) {
+            logger.warn("Failed to parse uploaded VisionGraph project '$originalFilename'", e)
+            return null
+        }
+
+        val rawTarget = targetNameOverride?.trim()?.takeIf { it.isNotEmpty() } ?: originalFilename.trim()
+        val baseName = VisionGraphProjectTree.stripGraphExtension(rawTarget)
+        if (baseName.isBlank()) return null
+
+        val fileName = if (VisionGraphProjectTree.isGraphFileName(rawTarget)) rawTarget else "$baseName.paperproj"
+
+        ensurePluginWorkspaceConfig()
+
+        val effectivePath = defaultTargetFolder("")
+        val root = targetFs.getPath("/")
+        val projectPath = if (effectivePath.isEmpty()) root else root.resolve(effectivePath)
+        targetFs.createDirectories(projectPath)
+
+        val projectFile = projectPath.resolve(fileName)
+        if (targetFs.exists(projectFile)) return null
+
+        targetFs.writeText(
+            projectFile,
+            Json.encodeToString(
+                VisionGraphProject(
+                    Instant.now().toEpochMilli(),
+                    effectivePath,
+                    baseName,
+                    decoded.data
+                )
+            ),
+            createParents = true
+        )
+
+        refresh()
+        return fileName
     }
 
     fun importProject(path: String, name: String, file: File) {
@@ -302,24 +476,45 @@ class VisionGraphProjectManager(
                     JOptionPane.YES_NO_OPTION,
                     JOptionPane.WARNING_MESSAGE
                 ).takeIf { it == JOptionPane.YES_OPTION }?.run {
-                    requestOpenProject(findProject(projectGroup ?: "", "$projectName.paperproj")!!)
+                    findProject(defaultTargetFolder(projectGroup ?: ""), "$projectName.paperproj")?.let {
+                        requestOpenProject(it)
+                    }
                 }
             }
         }
     }
 
-    fun newProject(path: String, name: String, jsonElement: JsonElement? = null, appendExtension: Boolean = true) {
-        val projectPath = fileSystem.getPath("/").resolve(path)
-        fileSystem.createDirectories(projectPath)
+    fun newProject(
+        path: String,
+        name: String,
+        jsonElement: JsonElement? = null,
+        appendExtension: Boolean = true,
+        overwrite: Boolean = false
+    ) {
+        ensurePluginWorkspaceConfig()
 
-        val projectFile = projectPath.resolve(if (appendExtension) "$name.paperproj" else name)
-        fileSystem.createFile(projectFile)
-        fileSystem.write(
-            projectFile, Json.encodeToString(VisionGraphProject(
-                Instant.now().toEpochMilli(),
-                path, name,
-                jsonElement ?: JsonObject(emptyMap())
-            )).toByteArray(StandardCharsets.UTF_8)
+        val effectivePath = defaultTargetFolder(path)
+        val projectPath = if (effectivePath.isEmpty()) projectRoot else projectRoot.resolve(effectivePath)
+        projectFs.createDirectories(projectPath)
+
+        val fileName = if (appendExtension && !VisionGraphProjectTree.isGraphFileName(name)) "$name.paperproj" else name
+        val projectFile = projectPath.resolve(fileName)
+
+        if (!overwrite && projectFs.exists(projectFile)) {
+            throw FileAlreadyExistsException(projectFile.toString())
+        }
+
+        projectFs.writeText(
+            projectFile,
+            Json.encodeToString(
+                VisionGraphProject(
+                    Instant.now().toEpochMilli(),
+                    effectivePath,
+                    name,
+                    jsonElement ?: JsonObject(emptyMap())
+                )
+            ),
+            createParents = true
         )
 
         refresh()
@@ -332,18 +527,15 @@ class VisionGraphProjectManager(
     fun bulkDeleteProjects(vararg projects: VisionGraphProjectTree.TreeNode.Project) {
         for (project in projects) {
             val path = findProjectPath(project) ?: throw FileNotFoundException("Project $project not found in tree")
-            fileSystem.delete(path)
+            projectFs.deleteIfExists(path)
         }
 
         refresh()
     }
 
     fun readProjectFile(project: VisionGraphProjectTree.TreeNode.Project) =
-        String(
-            fileSystem.readAllBytes(
-                findProjectPath(project) ?: throw FileNotFoundException("Project $project not found in tree")
-            ),
-            StandardCharsets.UTF_8
+        projectFs.readText(
+            findProjectPath(project) ?: throw FileNotFoundException("Project $project not found in tree")
         )
 
     fun requestOpenProject(project: VisionGraphProjectTree.TreeNode.Project) {
@@ -354,18 +546,16 @@ class VisionGraphProjectManager(
 
     fun previewProject(project: VisionGraphProjectTree.TreeNode.Project?) {
         onMainUpdate.once {
-            if(project == null) {
+            if (project == null) {
                 plugin.isRunningPreviewPipeline = false
-                plugin.switchToDefaultPipelineIfNecessary()
                 return@once
             }
 
-            val path = (findProjectFolderPath(project)?.pathString ?: "").replace("/", "_")
-            val name = project.name.removeFromEnd(".paperproj")
-
             try {
-                val source = latestSourceFolder.resolve("${path}_$name.java").readText()
+                val sourceFile = latestSourcePathFor(project)
+                if (!pluginFileSystem.exists(sourceFile)) return@once
 
+                val source = pluginFileSystem.readText(sourceFile)
                 val clazz = SinglePipelineCompiler.compilePipeline(source)
 
                 previewPipelines.add(WeakReference(clazz))
@@ -375,9 +565,7 @@ class VisionGraphProjectManager(
                 eocvSim.pipelineManagerApi.changePipelineAnonymous(clazz, force = true)
             } catch (e: Exception) {
                 logger.warn("Failed to show pipeline preview for project ${project.name}", e)
-
                 plugin.isRunningPreviewPipeline = false
-                plugin.switchToDefaultPipelineIfNecessary()
                 return@once
             }
         }
@@ -393,28 +581,121 @@ class VisionGraphProjectManager(
 
     private val isProjectOpen = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    @Volatile
+    private var activeWebProxyBasePath: String? = null
+
     fun openProject(project: VisionGraphProjectTree.TreeNode.Project) {
+        if (eocvSim.runtimeMode == EOCVSimApi.RuntimeMode.HEADLESS) {
+            logger.warn("VisionGraph visual editor is not available in headless CLI mode.")
+            return
+        }
+
         if (!isProjectOpen.compareAndSet(false, true) || VisionGraphProcessRunner.isRunning) {
             logger.warn("Ignoring duplicate openProject call for ${project.name}")
             return
         }
 
-        logger.info("Opening ${project.name} (uiMode=$uiMode)")
+        logger.info("Opening ${project.name} (runtimeMode=${eocvSim.runtimeMode}, uiMode=$uiMode)")
 
         try {
             currentPaperVisionProject = Json.decodeFromString<VisionGraphProject>(readProjectFile(project))
-
-            when (uiMode) {
-                UiMode.SKIKO -> openWithSkiko(project)
-                UiMode.BROWSER -> openWithBrowser(project)
-                UiMode.LWJGL -> openWithLwjgl()
-            }
-
             currentProject = project
+
+            when (eocvSim.runtimeMode) {
+                EOCVSimApi.RuntimeMode.DESKTOP -> {
+                    when (uiMode) {
+                        UiMode.SKIKO -> openWithSkiko(project)
+                        UiMode.BROWSER -> openWithBrowser(project)
+                        UiMode.LWJGL -> openWithLwjgl()
+                    }
+                }
+                EOCVSimApi.RuntimeMode.SERVER -> {
+                    openWithServerWebProxy(project)
+                }
+                EOCVSimApi.RuntimeMode.HEADLESS -> {
+                    isProjectOpen.set(false)
+                }
+            }
         } catch (t: Throwable) {
             isProjectOpen.set(false)
             throw t
         }
+    }
+
+    fun openGraphAction(graphNode: VisionGraphProjectTree.TreeNode.Project): WorkspaceActionResult {
+        return when (eocvSim.runtimeMode) {
+            EOCVSimApi.RuntimeMode.HEADLESS -> WorkspaceActionResult(
+                success = false,
+                message = "VisionGraph visual editor is not available in headless CLI mode."
+            )
+            EOCVSimApi.RuntimeMode.DESKTOP -> {
+                requestOpenProject(graphNode)
+                WorkspaceActionResult(success = true, refreshWorkspace = false)
+            }
+            EOCVSimApi.RuntimeMode.SERVER -> {
+                if (!isProjectOpen.compareAndSet(false, true)) {
+                    val existingUrl = activeWebProxyBasePath
+                    return if (existingUrl != null && VisionGraphProcessRunner.isRunning) {
+                        WorkspaceActionResult(success = true, openUrl = existingUrl, refreshWorkspace = false)
+                    } else {
+                        WorkspaceActionResult(success = false, message = "VisionGraph editor is already open.")
+                    }
+                }
+                if (VisionGraphProcessRunner.isRunning) {
+                    isProjectOpen.set(false)
+                    val existingUrl = activeWebProxyBasePath
+                    return if (existingUrl != null) {
+                        WorkspaceActionResult(success = true, openUrl = existingUrl, refreshWorkspace = false)
+                    } else {
+                        WorkspaceActionResult(success = false, message = "VisionGraph editor is already running.")
+                    }
+                }
+
+                try {
+                    currentPaperVisionProject = Json.decodeFromString<VisionGraphProject>(readProjectFile(graphNode))
+                    currentProject = graphNode
+                    val basePath = openWithServerWebProxy(graphNode)
+                    WorkspaceActionResult(
+                        success = true,
+                        openUrl = basePath,
+                        refreshWorkspace = false
+                    )
+                } catch (t: Throwable) {
+                    isProjectOpen.set(false)
+                    currentProject = null
+                    logger.error("Failed to open VisionGraph web editor for ${graphNode.name}", t)
+                    WorkspaceActionResult(
+                        success = false,
+                        message = "Failed to open VisionGraph editor: ${t.message ?: t.javaClass.simpleName}"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun openWithServerWebProxy(project: VisionGraphProjectTree.TreeNode.Project): String {
+        val engine = VisionGraphProcessRunner.paperVisionEngine
+        val browserFrontend = BrowserUiFrontend(hostedMode = true)
+        val proxyHandle = eocvSim.webProxyApi.registerProxy(
+            PluginProxyTarget(
+                id = "editor",
+                httpHandler = browserFrontend.createHttpHandler(),
+                wsHandler = browserFrontend.createWsHandler()
+            )
+        )
+        activeWebProxyBasePath = "${proxyHandle.basePath}index.html"
+        engine.attachFrontend(browserFrontend)
+
+        VisionGraphProcessRunner.onPaperVisionExit.once {
+            isProjectOpen.set(false)
+            activeWebProxyBasePath = null
+            engine.attachFrontend(null)
+            runCatching { proxyHandle.close() }
+            browserFrontend.stop()
+        }
+
+        VisionGraphProcessRunner.execPaperVision(classpath, remoteUi = true)
+        return activeWebProxyBasePath ?: proxyHandle.basePath
     }
 
     private fun openWithSkiko(project: VisionGraphProjectTree.TreeNode.Project) {
@@ -508,11 +789,12 @@ class VisionGraphProjectManager(
         val project = currentProject ?: return
         val path = findProjectPath(project) ?: return
 
-        logger.info("Saving ${path.pathString}")
+        logger.info("Saving $path")
 
-        fileSystem.write(
+        projectFs.writeText(
             path,
-            Json.encodeToString(paperVisionProjectFrom(currentProject!!, json)).toByteArray(StandardCharsets.UTF_8)
+            Json.encodeToString(paperVisionProjectFrom(project, json)),
+            createParents = true
         )
     }
 
@@ -556,7 +838,7 @@ class VisionGraphProjectManager(
         findProjectPath(project)?.toAbsolutePath()?.parent
 
     fun findProjectPath(project: VisionGraphProjectTree.TreeNode.Project) =
-        findProjectPath(project, projectTree.rootTree, root)
+        findProjectPath(project, projectTree.rootTree, projectRoot)
 
     private fun findProjectPath(
         targetProject: VisionGraphProjectTree.TreeNode.Project,
@@ -583,19 +865,28 @@ class VisionGraphProjectManager(
         }
     }
 
+    private fun scopedProjectPath(projectPath: String): String =
+        "${eocvSim.workspaceApi.projectName}::$projectPath"
+
+    private fun parseScopedProjectPath(scoped: String): Pair<String?, String> {
+        val parts = scoped.split("::", limit = 2)
+        return if (parts.size == 2) parts[0] to parts[1] else null to scoped
+    }
+
     fun sendRecoveryProject(
         projectNode: VisionGraphProjectTree.TreeNode.Project,
         tree: JsonElement
     ) {
-        val projectPath = findProjectPath(projectNode)?.pathString ?: return
-        val hex = projectPath.hashCodeString
+        val rawPath = findProjectPath(projectNode)?.toString() ?: return
+        val scopedPath = scopedProjectPath(rawPath)
+        val hex = scopedPath.hashCodeString
 
         recoveryDaemonProcessManager.sendRecoveryData(
             RecoveryData(
                 recoveryFolder.path,
                 "${hex}.recoverypaperproj",
                 RecoveredProject(
-                    projectPath,
+                    scopedPath,
                     System.currentTimeMillis(),
                     hex,
                     paperVisionProjectFrom(projectNode, tree)
@@ -605,46 +896,196 @@ class VisionGraphProjectManager(
     }
 
     fun discardCurrentRecovery() {
-        if (currentProject == null) return
-        val path = findProjectPath(currentProject!!)?.pathString ?: return
+        val current = currentProject ?: return
+        val rawPath = findProjectPath(current)?.toString() ?: return
+        val scopedPath = scopedProjectPath(rawPath)
 
-        logger.info("Discarding recovery for $path")
+        logger.info("Discarding recovery for $scopedPath")
 
-        val recoveryFile = recoveryFolder.resolve("${path.hashCodeString}.recoverypaperproj")
+        val recoveryFile = recoveryFolder.resolve("${scopedPath.hashCodeString}.recoverypaperproj")
         recoveryFile.delete()
     }
 
     fun recoverProject(recoveredProject: RecoveredProject) {
-        val projectPath = fileSystem.getPath(recoveredProject.originalProjectPath)
+        val (_, rawPath) = parseScopedProjectPath(recoveredProject.originalProjectPath)
+        val projectPath = projectFs.getPath(rawPath)
 
-        if (projectPath.exists()) {
-            fileSystem.delete(projectPath)
+        if (projectFs.exists(projectPath)) {
+            projectFs.delete(projectPath)
         }
 
         newProject(
             recoveredProject.project.path,
             recoveredProject.project.name,
             jsonElement = recoveredProject.project.data,
-            appendExtension = false
+            appendExtension = false,
+            overwrite = true
         )
 
         logger.info("Recovered project ${recoveredProject.originalProjectPath} from ${recoveredProject.date}")
+    }
 
-        refresh()
+    private fun latestSourcePathFor(project: VisionGraphProjectTree.TreeNode.Project?): Path {
+        val folderRel = if (project == null) "" else (findProjectFolderPath(project)?.toString() ?: "").trimStart('/')
+        val prefix = if (folderRel.isEmpty()) "" else "${folderRel.replace("/", "_")}_"
+        val baseName = if (project == null) {
+            "unsaved_project_${System.currentTimeMillis()}"
+        } else {
+            VisionGraphProjectTree.stripGraphExtension(project.name)
+        }
+        return latestSourceFolder.resolve("${prefix}$baseName.java")
     }
 
     fun saveLatestSource(source: String, project: VisionGraphProjectTree.TreeNode.Project? = currentProject) {
-        fileSystem.createDirectories(latestSourceFolder)
+        val sourceFile = latestSourcePathFor(project)
+        pluginFileSystem.writeText(sourceFile, source, createParents = true)
+    }
 
-        val path = (if (project == null) "" else findProjectFolderPath(project)?.pathString ?: "").replace("/", "_")
-        val name = project?.name?.removeFromEnd(".paperproj") ?: "unsaved_project_${System.currentTimeMillis()}"
+    private fun graphClassNameFor(
+        graphNode: VisionGraphProjectTree.TreeNode.Project,
+        duplicateBaseNames: Set<String>
+    ): String {
+        val baseName = VisionGraphProjectTree.stripGraphExtension(graphNode.name)
+        val rawName = if (baseName in duplicateBaseNames) {
+            val folder = (findProjectFolderPath(graphNode)?.fileName?.toString() ?: "").trim()
+            if (folder.isNotEmpty()) "${folder}_$baseName" else baseName
+        } else {
+            baseName
+        }
+        return rawName.toValidIdentifier().ifBlank { "VisionGraphPipeline" }
+    }
 
-        val sourceFile = latestSourceFolder.resolve("${path}_$name.java")
-        if (!sourceFile.exists()) {
-            fileSystem.createFile(sourceFile)
+    private fun compilePreviewOrPlaceholderClass(
+        graphNode: VisionGraphProjectTree.TreeNode.Project,
+        duplicateBaseNames: Set<String>
+    ): Class<out OpenCvPipeline>? {
+        val className = graphClassNameFor(graphNode, duplicateBaseNames)
+        val sourceFile = latestSourcePathFor(graphNode)
+
+        if (pluginFileSystem.exists(sourceFile)) {
+            try {
+                val cachedSource = pluginFileSystem.readText(sourceFile)
+                val compiled = SinglePipelineCompiler.compilePipeline(cachedSource)
+                if (compiled.simpleName == className) {
+                    return compiled
+                }
+                // Rewrite public class name to match graph name if it differs
+                val renamedSource = cachedSource.replaceFirst(
+                    Regex("\\bpublic\\s+class\\s+${Regex.escape(compiled.simpleName)}\\b"),
+                    "public class $className"
+                )
+                return SinglePipelineCompiler.compilePipeline(renamedSource)
+            } catch (e: Exception) {
+                logger.warn("Failed to compile cached preview for ${graphNode.name}, falling back to placeholder", e)
+            }
         }
 
-        fileSystem.write(sourceFile, source.toByteArray(StandardCharsets.UTF_8), StandardOpenOption.WRITE)
+        val placeholderSource = """
+            import android.graphics.Canvas;
+            import android.graphics.Color;
+            import android.graphics.Paint;
+            import org.firstinspires.ftc.robotcore.external.Telemetry;
+            import org.opencv.core.Mat;
+            import org.openftc.easyopencv.OpenCvPipeline;
+
+            public class $className extends OpenCvPipeline {
+                private final Telemetry telemetry;
+                private final Paint paint = new Paint();
+
+                public $className(Telemetry telemetry) {
+                    this.telemetry = telemetry;
+                    paint.setColor(Color.WHITE);
+                    paint.setTextSize(28f);
+                    paint.setAntiAlias(true);
+                }
+
+                @Override
+                public Mat processFrame(Mat input) {
+                    telemetry.addLine("VisionGraph: $className");
+                    telemetry.addLine("Double-click or press 'Edit Graph' to edit in VisionGraph.");
+                    telemetry.update();
+                    return input;
+                }
+
+                @Override
+                public void onDrawFrame(Canvas canvas, int onscreenWidth, int onscreenHeight, float scaleBmpPxToCanvasPx, float scaleCanvasDensity, Object userContext) {
+                    canvas.drawText("Double-click or press 'Edit Graph' to edit $className in VisionGraph", 16f, 40f, paint);
+                }
+            }
+        """.trimIndent()
+
+        return try {
+            SinglePipelineCompiler.compilePipeline(placeholderSource)
+        } catch (e: Exception) {
+            logger.warn("Failed to compile placeholder pipeline for ${graphNode.name}", e)
+            null
+        }
+    }
+
+    fun syncGraphsToPipelineManager() {
+        onMainUpdate.once {
+            val pm = eocvSim.pipelineManagerApi
+
+            for (oldClass in registeredGraphClasses) {
+                pm.setPipelineAction(oldClass, null)
+            }
+            pm.removeAllPipelinesFrom(PipelineManagerApi.PipelineSource.PLUGIN)
+            registeredGraphClasses.clear()
+
+            val baseNameCounts = projects
+                .groupingBy { VisionGraphProjectTree.stripGraphExtension(it.name) }
+                .eachCount()
+            val duplicateBaseNames = baseNameCounts.filterValues { it > 1 }.keys
+
+            for (graphNode in projects) {
+                val clazz = compilePreviewOrPlaceholderClass(graphNode, duplicateBaseNames) ?: continue
+                pm.addPipelineClass(
+                    clazz,
+                    PipelineManagerApi.PipelineSource.PLUGIN,
+                    hidden = false
+                )
+                pm.setPipelineAction(
+                    clazz,
+                    PipelineManagerApi.PipelineActionDescriptor(
+                        label = "Edit Graph",
+                        tooltip = "Open ${graphNode.name} in the VisionGraph node editor",
+                        onSubmit = { _ -> openGraphAction(graphNode) }
+                    )
+                )
+                registeredGraphClasses.add(clazz)
+            }
+        }
+    }
+
+    fun exportGraphJavaToProjectSources(className: String, javaSource: String, packagePath: String = ""): Path {
+        val srcRoot = eocvSim.workspaceApi.sourcesRelativePath.trim().trim('/').ifEmpty { "." }
+        val pkgRel = packagePath.trim().trim('/').replace('.', '/')
+        val targetRel = listOf(srcRoot, pkgRel, "$className.java")
+            .filter { it.isNotEmpty() && it != "." }
+            .joinToString("/")
+        return projectFs.writeText(targetRel, javaSource, createParents = true)
+    }
+
+    fun hasLegacySandboxProjects(): Boolean =
+        pluginFileSystem.listFiles("/", recursive = true, extension = "paperproj")
+            .any { !it.toString().startsWith("/.latest_source/") }
+
+    fun migrateLegacySandboxProjects(): Int {
+        ensurePluginWorkspaceConfig()
+        val legacyFiles = pluginFileSystem.listFiles("/", recursive = true, extension = "paperproj")
+            .filter { !it.toString().startsWith("/.latest_source/") }
+        var migrated = 0
+        for (legacyPath in legacyFiles) {
+            val rel = legacyPath.toString().trimStart('/')
+            val targetRel = if (graphsRelativeRoot == ".") rel else "$graphsRelativeRoot/$rel"
+            val targetPath = projectFs.getPath(targetRel)
+            if (!projectFs.exists(targetPath)) {
+                projectFs.writeBytes(targetPath, pluginFileSystem.readAllBytes(legacyPath), createParents = true)
+                migrated++
+            }
+        }
+        if (migrated > 0) refresh()
+        return migrated
     }
 
     fun closeCurrentProject() {
@@ -654,7 +1095,16 @@ class VisionGraphProjectManager(
     fun deleteAllRecoveredProjects() {
         for (file in recoveryFolder.listFiles() ?: arrayOf()) {
             if (file.extension == "recoverypaperproj") {
-                file.delete()
+                val recoveredProject = try {
+                    Json.decodeFromString<RecoveredProject>(file.readText())
+                } catch (_: Exception) {
+                    file.delete()
+                    continue
+                }
+                val (scope, _) = parseScopedProjectPath(recoveredProject.originalProjectPath)
+                if (scope == null || scope == eocvSim.workspaceApi.projectName) {
+                    file.delete()
+                }
             }
         }
     }

@@ -18,34 +18,42 @@
 
 package org.deltacv.visiongraph.plugin
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import org.deltacv.eocvsim.plugin.EOCVSimPlugin
+import org.deltacv.eocvsim.plugin.api.EOCVSimApi
 import org.deltacv.eocvsim.plugin.api.InputSourceApi
-import org.deltacv.eocvsim.plugin.api.PipelineManagerApi
 import org.deltacv.eocvsim.plugin.api.TunableFieldApi
-import org.deltacv.eocvsim.plugin.loader.FilePluginLoader
-import org.deltacv.eocvsim.plugin.loader.PluginSource
+import org.deltacv.eocvsim.plugin.api.WorkspaceActionDescriptor
+import org.deltacv.eocvsim.plugin.api.WorkspaceActionField
+import org.deltacv.eocvsim.plugin.api.WorkspaceActionResult
+import org.deltacv.eocvsim.plugin.api.WorkspaceConfigDraft
+import org.deltacv.eocvsim.plugin.api.WorkspaceTemplateDescriptor
+import org.deltacv.eocvsim.sandbox.nio.SandboxFileSystem
 import org.deltacv.eocvsim.virtualreflect.VirtualField
 import org.deltacv.visiongraph.engine.client.message.*
 import org.deltacv.visiongraph.engine.client.response.ErrorResponse
 import org.deltacv.visiongraph.engine.client.response.OkResponse
 import org.deltacv.visiongraph.engine.client.response.PrevizStatisticsResponse
 import org.deltacv.visiongraph.engine.client.response.StringResponse
-import org.deltacv.visiongraph.plugin.previz.VisionGraphDefaultPipeline
-import org.deltacv.visiongraph.plugin.gui.eocvsim.PaperVisionTabPanel
 import org.deltacv.visiongraph.plugin.gui.eocvsim.dialog.VisionGraphDialogFactory
 import org.deltacv.visiongraph.plugin.previz.EOCVSimEngineImageStreamer
 import org.deltacv.visiongraph.plugin.previz.EOCVSimPrevizSession
 import org.deltacv.visiongraph.plugin.engine.EOCVSimIpcEngine
 import org.deltacv.visiongraph.plugin.engine.message.*
 import org.deltacv.visiongraph.plugin.engine.message.response.InputSourcesListResponse
+import org.deltacv.visiongraph.plugin.project.VisionGraphProject
 import org.deltacv.visiongraph.plugin.project.VisionGraphProjectManager
-import org.deltacv.visiongraph.util.replaceLast
+import org.deltacv.visiongraph.plugin.project.VisionGraphProjectTree
 import org.deltacv.visiongraph.util.toValidIdentifier
 import org.opencv.core.Size
+import java.awt.Image
 import java.io.File
+import java.time.Instant
 import java.util.*
-import javax.swing.JMenu
-import javax.swing.JMenuItem
+import javax.imageio.ImageIO
+import javax.swing.Icon
+import javax.swing.ImageIcon
 import javax.swing.JOptionPane
 import javax.swing.SwingUtilities
 
@@ -73,77 +81,32 @@ class VisionGraphPlugin : EOCVSimPlugin() {
         )
     }
 
-    val paperVisionTabPanel by lazy { PaperVisionTabPanel(this) }
-
     override fun onLoad() {
         visionGraphProjectManager.init()
-
-        eocvSimApi.visualizerApi.creationHook.once {
-            val sidebar = eocvSimApi.visualizerApi.sidebarApi
-
-            sidebar.addTab(paperVisionTabPanel)
-
-            sidebar.tabChangeHook {
-                isRunningPreviewPipeline = false
-                switchToDefaultPipelineIfNecessary()
-            }
-
-            val fileNewMenu = eocvSimApi.visualizerApi.topMenuBarApi.fileMenuApi.findSubMenuByTitle("New")
-            fileNewMenu?.addSeparator()
-
-            val fileNewVisionGraphMenu = JMenu("VisionGraph")
-
-            val fileNewPaperVisionProject = JMenuItem("New Project")
-            fileNewPaperVisionProject.addActionListener {
-                visionGraphProjectManager.newProjectAsk(eocvSimApi.visualizerApi.frame!!)
-            }
-
-            fileNewVisionGraphMenu.add(fileNewPaperVisionProject)
-
-            val filePaperVisionImport = JMenuItem("Import...")
-            filePaperVisionImport.addActionListener {
-                visionGraphProjectManager.importProjectAsk(eocvSimApi.visualizerApi.frame!!)
-            }
-
-            fileNewVisionGraphMenu.add(filePaperVisionImport)
-
-            fileNewMenu?.addMenuItem(fileNewVisionGraphMenu)
-        }
 
         eocvSimApi.mainLoopHook.once(this::recoverProjects)
         VisionGraphProcessRunner.onPaperVisionExitError.once(this::recoverProjects)
 
-        eocvSimApi.pipelineManagerApi.onPipelineChangeHook {
-            switchToDefaultPipelineIfNecessary()
-        }
-
         VisionGraphProcessRunner.onPaperVisionStart {
-            // abort papervision pipeline
-            switchToDefaultPipelineIfNecessary()
-
             eocvSimApi.mainLoopHook.once {
                 eocvSimApi.pipelineManagerApi.changePipeline(0, force = true)
             }
         }
 
         VisionGraphProcessRunner.onPaperVisionExit {
-            switchToDefaultPipelineIfNecessary()
-
             currentPrevizSession?.stopPreviz()
             currentPrevizSession = null
 
-            SwingUtilities.invokeLater {
-                eocvSimApi.visualizerApi.viewportApi.activate()
+            if (eocvSimApi.runtimeMode == EOCVSimApi.RuntimeMode.DESKTOP) {
+                SwingUtilities.invokeLater {
+                    runCatching { eocvSimApi.visualizerApi.viewportApi.activate() }
+                }
             }
         }
     }
 
     override fun onEnable() {
-        eocvSimApi.pipelineManagerApi.addPipelineClass(
-            VisionGraphDefaultPipeline::class.java,
-            PipelineManagerApi.PipelineSource.CLASSPATH,
-            hidden = true
-        )
+        registerWorkspaceExtensions()
 
         engine.setMessageHandlerOf<TunerChangeValueMessage> {
             eocvSimApi.mainLoopHook.once {
@@ -186,7 +149,9 @@ class VisionGraphPlugin : EOCVSimPlugin() {
 
         engine.setMessageHandlerOf<OpenCreateInputSourceMessage> {
             eocvSimApi.mainLoopHook.once {
-                eocvSimApi.visualizerApi.dialogFactoryApi.createSourceDialog(message.sourceType.toApi())
+                if (eocvSimApi.runtimeMode == EOCVSimApi.RuntimeMode.DESKTOP) {
+                    eocvSimApi.visualizerApi.dialogFactoryApi.createSourceDialog(message.sourceType.toApi())
+                }
 
                 respond(OkResponse())
             }
@@ -205,7 +170,9 @@ class VisionGraphPlugin : EOCVSimPlugin() {
         engine.setMessageHandlerOf<PrevizAskNameMessage> {
             respond(
                 StringResponse(
-                    visionGraphProjectManager.currentProject?.name?.replaceLast(".paperproj", "")?.toValidIdentifier()
+                    visionGraphProjectManager.currentProject?.name
+                        ?.let { VisionGraphProjectTree.stripGraphExtension(it) }
+                        ?.toValidIdentifier()
                         ?: "Mack"
                 )
             )
@@ -214,7 +181,9 @@ class VisionGraphPlugin : EOCVSimPlugin() {
         engine.setMessageHandlerOf<AskProjectGenClassNameMessage> {
             respond(
                 StringResponse(
-                    visionGraphProjectManager.currentProject?.name?.replaceLast(".paperproj", "")?.toValidIdentifier()
+                    visionGraphProjectManager.currentProject?.name
+                        ?.let { VisionGraphProjectTree.stripGraphExtension(it) }
+                        ?.toValidIdentifier()
                         ?: "Mack"
                 )
             )
@@ -291,6 +260,132 @@ class VisionGraphPlugin : EOCVSimPlugin() {
                 }
             }
         }
+
+        visionGraphProjectManager.refresh()
+    }
+
+    private fun loadVisionGraphIcon(): Icon? = runCatching {
+        VisionGraphPlugin::class.java.getResourceAsStream("/ico/ico_ezv.png")?.use { stream ->
+            val img = ImageIO.read(stream) ?: return@use null
+            ImageIcon(img.getScaledInstance(24, 24, Image.SCALE_SMOOTH))
+        }
+    }.getOrNull()
+
+    private fun registerWorkspaceExtensions() {
+        eocvSimApi.workspaceApi.registerTemplate(object : WorkspaceTemplateDescriptor() {
+            override val id = "visiongraph"
+            override val name = "VisionGraph"
+            override val description = "Visual node-based OpenCV pipeline project (no Java setup required)"
+            override val icon: Icon? = loadVisionGraphIcon()
+
+            override fun extractTo(targetFs: SandboxFileSystem, config: WorkspaceConfigDraft): Boolean {
+                config.javaCompilationEnabled = false
+                config.sourcesPath = "src"
+                config.resourcesPath = "resources"
+                config.pluginPaths["graphs"] = "visiongraph"
+
+                val starterName = "MainPipeline"
+                val starterGraph = VisionGraphProject(
+                    timestamp = Instant.now().toEpochMilli(),
+                    path = "visiongraph",
+                    name = starterName,
+                    data = JsonObject(emptyMap())
+                )
+                targetFs.writeText(
+                    "visiongraph/$starterName.paperproj",
+                    Json.encodeToString(starterGraph),
+                    createParents = true
+                )
+                return true
+            }
+        })
+
+        eocvSimApi.workspaceApi.registerProjectAction(
+            WorkspaceActionDescriptor(
+                id = "visiongraph.new_graph",
+                title = "New VisionGraph Pipeline...",
+                description = "Create a new empty VisionGraph pipeline in the active project.",
+                submitLabel = "Create",
+                fields = listOf(
+                    WorkspaceActionField.Text(
+                        id = "name",
+                        label = "Pipeline Name",
+                        placeholder = "MainPipeline",
+                        required = true,
+                        minLength = 1,
+                        regex = Regex("^[A-Za-z_][A-Za-z0-9_]*$"),
+                        validationMessage = "Pipeline name must be a valid identifier (letters, digits, underscores)."
+                    )
+                ),
+                onSubmit = { projectFs, inputs ->
+                    val name = inputs.string("name")
+                    if (name.isBlank()) {
+                        return@WorkspaceActionDescriptor WorkspaceActionResult(false, "Pipeline name cannot be empty.")
+                    }
+                    val created = visionGraphProjectManager.createNewProject(projectFs, name)
+                    if (created) {
+                        WorkspaceActionResult(true, "Created pipeline '$name'.")
+                    } else {
+                        WorkspaceActionResult(false, "Could not create pipeline '$name' (already exists or invalid name).")
+                    }
+                }
+            )
+        )
+
+        eocvSimApi.workspaceApi.registerProjectAction(
+            WorkspaceActionDescriptor(
+                id = "visiongraph.import_graph",
+                title = "Import VisionGraph Pipeline...",
+                description = "Import a .paperproj or .pvproj file into the active project.",
+                submitLabel = "Import",
+                fields = listOf(
+                    WorkspaceActionField.FileUpload(
+                        id = "file",
+                        label = "Graph File (.paperproj / .pvproj)",
+                        acceptExtensions = listOf("paperproj", "pvproj"),
+                        required = true
+                    ),
+                    WorkspaceActionField.Text(
+                        id = "name",
+                        label = "Target Name (optional)",
+                        placeholder = "Defaults to uploaded filename",
+                        required = false
+                    )
+                ),
+                onSubmit = { projectFs, inputs ->
+                    val uploaded = inputs.file("file")
+                        ?: return@WorkspaceActionDescriptor WorkspaceActionResult(false, "No file uploaded.")
+                    val targetOverride = inputs.string("name").ifEmpty { null }
+                    val importedName = visionGraphProjectManager.importProjectBytes(
+                        targetFs = projectFs,
+                        originalFilename = uploaded.filename,
+                        bytes = uploaded.bytes,
+                        targetNameOverride = targetOverride
+                    )
+                    if (importedName != null) {
+                        WorkspaceActionResult(true, "Imported '$importedName'.")
+                    } else {
+                        WorkspaceActionResult(false, "Failed to import '${uploaded.filename}'.")
+                    }
+                }
+            )
+        )
+
+        eocvSimApi.workspaceApi.registerProjectAction(
+            WorkspaceActionDescriptor(
+                id = "visiongraph.migrate_legacy",
+                title = "Import Legacy Sandbox Graphs...",
+                submitLabel = "Import",
+                isEnabled = { visionGraphProjectManager.hasLegacySandboxProjects() },
+                onSubmit = { _, _ ->
+                    val count = visionGraphProjectManager.migrateLegacySandboxProjects()
+                    WorkspaceActionResult(
+                        success = true,
+                        message = "Imported $count legacy VisionGraph pipeline(s) into ${eocvSimApi.workspaceApi.projectName}."
+                    )
+                }
+            )
+        )
     }
 
     private fun inputSourcesToData() = eocvSimApi.inputSourceManagerApi.allSources.map {
@@ -310,10 +405,16 @@ class VisionGraphPlugin : EOCVSimPlugin() {
         visionGraphProjectManager.closeCurrentProject()
     }
 
+    internal fun checkRecoveryOnMainLoop() {
+        eocvSimApi.mainLoopHook.once(this::recoverProjects)
+    }
+
     private fun recoverProjects() {
+        if (eocvSimApi.runtimeMode != EOCVSimApi.RuntimeMode.DESKTOP) return
+        val frame = runCatching { eocvSimApi.visualizerApi.frame }.getOrNull() ?: return
         if (visionGraphProjectManager.recoveredProjects.isNotEmpty()) {
             VisionGraphDialogFactory.displayProjectRecoveryDialog(
-                eocvSimApi.visualizerApi.frame!!, visionGraphProjectManager.recoveredProjects
+                frame, visionGraphProjectManager.recoveredProjects
             ) {
                 for (recoveredProject in it) {
                     visionGraphProjectManager.recoverProject(recoveredProject)
@@ -321,7 +422,7 @@ class VisionGraphPlugin : EOCVSimPlugin() {
 
                 if (it.isNotEmpty()) {
                     JOptionPane.showMessageDialog(
-                        eocvSimApi.visualizerApi.frame!!,
+                        frame,
                         "Successfully recovered ${it.size} unsaved project(s)",
                         "VisionGraph Project Recovery",
                         JOptionPane.INFORMATION_MESSAGE
@@ -329,32 +430,8 @@ class VisionGraphPlugin : EOCVSimPlugin() {
                 }
 
                 visionGraphProjectManager.deleteAllRecoveredProjects()
+                visionGraphProjectManager.refresh()
             }
-        }
-    }
-
-    internal fun switchToDefaultPipeline() {
-        isRunningPreviewPipeline = true
-
-        eocvSimApi.mainLoopHook.once {
-            eocvSimApi.pipelineManagerApi.changePipeline(
-                eocvSimApi.pipelineManagerApi.getIndexOf(
-                    VisionGraphDefaultPipeline::class.java,
-                    PipelineManagerApi.PipelineSource.CLASSPATH
-                ) ?: 0
-            )
-        }
-    }
-
-    internal fun switchToDefaultPipelineIfNecessary() {
-        if (isRunningPreviewPipeline) return
-
-        if (eocvSimApi.visualizerApi.sidebarApi.isActive(paperVisionTabPanel)) {
-            if (currentPrevizSession?.previzRunning != true || !VisionGraphProcessRunner.isRunning) {
-                switchToDefaultPipeline()
-            }
-        } else {
-            isRunningPreviewPipeline = false
         }
     }
 

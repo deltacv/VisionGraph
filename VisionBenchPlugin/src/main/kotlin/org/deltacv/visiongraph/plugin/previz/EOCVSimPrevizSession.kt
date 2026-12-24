@@ -27,6 +27,10 @@ import org.deltacv.visiongraph.plugin.VisionGraphProcessRunner
 import org.deltacv.visiongraph.plugin.project.VisionGraphProjectManager
 import org.deltacv.visiongraph.util.loggerForThis
 import org.openftc.easyopencv.OpenCvPipeline
+import org.openftc.easyopencv.OpenCvPipelineWrapper
+
+private fun PipelineManagerApi.currentOpenCvPipeline(): OpenCvPipeline? =
+    (currentPipelineInstance as? OpenCvPipelineWrapper)?.pipeline
 
 class EOCVSimPrevizSession(
     val sessionName: String,
@@ -62,21 +66,17 @@ class EOCVSimPrevizSession(
 
             if (latestClass == null || isChangingPipeline) return@onPipelineChangeHook
 
-            val current = eocvSimApi.pipelineManagerApi.currentPipelineInstance ?: return@onPipelineChangeHook
+            val current = eocvSimApi.pipelineManagerApi.currentOpenCvPipeline() ?: return@onPipelineChangeHook
 
-            if (previzRunning && current::class.java != latestClass) {
+            if (previzRunning && current.javaClass != latestClass) {
                 // Temporarily disable the listener
                 isChangingPipeline = true
 
                 eocvSimApi.pipelineManagerApi.changePipelineAnonymous(latestClass!!, force = true)
 
-                latestPipeline = eocvSimApi.pipelineManagerApi.currentPipelineInstance
+                latestPipeline = eocvSimApi.pipelineManagerApi.currentOpenCvPipeline()
 
-                latestVirtualReflect = if (latestPipeline != null) {
-                    JvmVirtualReflection.contextOf(latestPipeline!!)
-                } else {
-                    null
-                }
+                latestVirtualReflect = latestPipeline?.let { JvmVirtualReflection.contextOf(it) }
 
                 // Re-enable the listener after the change
                 isChangingPipeline = false
@@ -149,11 +149,13 @@ class EOCVSimPrevizSession(
 
                 eocvSimApi.mainLoopHook.once {
                     // defer to next frame to deactivate after eocv sim activates
-                    eocvSimApi.visualizerApi.viewportApi.deactivate()
+                    if (eocvSimApi.runtimeMode == EOCVSimApi.RuntimeMode.DESKTOP) {
+                        eocvSimApi.visualizerApi.viewportApi.deactivate()
+                    }
                 }
 
-                latestPipeline = eocvSimApi.pipelineManagerApi.currentPipelineInstance!!
-                latestVirtualReflect = JvmVirtualReflection.contextOf(latestPipeline!!)
+                latestPipeline = eocvSimApi.pipelineManagerApi.currentOpenCvPipeline()
+                latestVirtualReflect = latestPipeline?.let { JvmVirtualReflection.contextOf(it) }
 
                 isChangingPipeline = false
             }
@@ -163,7 +165,7 @@ class EOCVSimPrevizSession(
     fun handlePrevizPing() {
         eocvSimApi.mainLoopHook.once {
             if (!isChangingPipeline &&
-                eocvSimApi.pipelineManagerApi.currentPipelineInstance?.javaClass != latestClass &&
+                eocvSimApi.pipelineManagerApi.currentOpenCvPipeline()?.javaClass != latestClass &&
                 latestSourceCode != null
             ) {
                 refreshPreviz(latestSourceCode!!)

@@ -70,12 +70,19 @@
 
     async function connect() {
         setStatus("Connecting...");
-        const cfgUrl = token ? `/config.json?token=${encodeURIComponent(token)}` : "/config.json";
+        const cfgUrl = token ? `./config.json?token=${encodeURIComponent(token)}` : "./config.json";
         const cfg = await fetch(cfgUrl).then(r => r.json());
 
         const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
         const wsQuery = token ? `?token=${encodeURIComponent(token)}` : "";
-        const wsUrl = `${wsProto}//${window.location.hostname}:${cfg.wsPort}/ws${wsQuery}`;
+        let wsUrl;
+        if (cfg.wsPath) {
+            const resolved = new URL(cfg.wsPath, window.location.href);
+            resolved.protocol = wsProto;
+            wsUrl = `${resolved.toString()}${wsQuery}`;
+        } else {
+            wsUrl = `${wsProto}//${window.location.hostname}:${cfg.wsPort}/ws${wsQuery}`;
+        }
 
         ws = new WebSocket(wsUrl);
         ws.binaryType = "arraybuffer";
@@ -304,8 +311,8 @@
                 });
             } else {
                 const uploadUrl = token
-                    ? `/api/upload/${msg.requestId}?token=${encodeURIComponent(token)}`
-                    : `/api/upload/${msg.requestId}`;
+                    ? `./api/upload/${msg.requestId}?token=${encodeURIComponent(token)}`
+                    : `./api/upload/${msg.requestId}`;
                 await fetch(uploadUrl, {
                     method: "POST",
                     headers: { "X-File-Name": encodeURIComponent(file.name) },

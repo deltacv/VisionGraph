@@ -19,32 +19,37 @@
 package org.deltacv.visiongraph.plugin.previz
 
 import org.deltacv.eocvsim.pipeline.StreamableOpenCvPipeline
-import com.github.serivesmejia.eocvsim.pipeline.instantiator.DefaultPipelineInstantiator
 import org.deltacv.eocvsim.plugin.EOCVSimPlugin
 import org.deltacv.eocvsim.plugin.api.PipelineInstantiatorApi
 import org.deltacv.eocvsim.stream.ImageStreamer
 import org.deltacv.eocvsim.virtualreflect.jvm.JvmVirtualReflection
-import org.deltacv.visiongraph.util.loggerForThis
 import org.firstinspires.ftc.robotcore.external.Telemetry
 import org.openftc.easyopencv.OpenCvPipeline
 
 class StreamableNoReflectPipelineInstantiator(
-    owner: EOCVSimPlugin, val imageStreamer: ImageStreamer
+    owner: EOCVSimPlugin,
+    val imageStreamer: ImageStreamer? = null,
+    val enableReflection: Boolean = false
 ) : PipelineInstantiatorApi(owner) {
 
-    val logger by loggerForThis()
-
-    override fun instantiatePipeline(pipelineClass: Class<*>, telemetry: Telemetry) = apiImpl {
-        DefaultPipelineInstantiator.instantiate(pipelineClass, telemetry).apply {
-            if (this is StreamableOpenCvPipeline) {
-                this.streamer = imageStreamer
-            }
+    override fun instantiatePipeline(pipelineClass: Class<*>, telemetry: Telemetry): OpenCvPipeline = apiImpl {
+        val instance = try {
+            pipelineClass.getConstructor(Telemetry::class.java).newInstance(telemetry) as OpenCvPipeline
+        } catch (_: NoSuchMethodException) {
+            pipelineClass.getConstructor().newInstance() as OpenCvPipeline
         }
+
+        if (instance is StreamableOpenCvPipeline && imageStreamer != null) {
+            instance.streamer = imageStreamer
+        }
+        instance
     }
 
     override fun virtualReflectionFor(pipeline: OpenCvPipeline) = apiImpl { JvmVirtualReflection }
 
-    override fun variableTunerTargetFor(pipeline: OpenCvPipeline) = apiImpl { Any() }
+    override fun variableTunerTargetFor(pipeline: OpenCvPipeline) = apiImpl {
+        if (enableReflection) pipeline else Any()
+    }
 
     override fun disableApi() { }
 }

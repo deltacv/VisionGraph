@@ -34,7 +34,7 @@ VisionGraph is organized as a multi-module Gradle project designed around strict
                         |                                     |
                         v                                     |
               +-------------------+                           |
-              |   LwjglPlatform   |---------------------------+
+              |   LwjglCore   |---------------------------+
               | (GLFW, OpenGL,    |
               |  ImGui Hardware)  |
               +---------+---------+
@@ -95,7 +95,7 @@ Depending on your engineering focus, we recommend the following sequences:
 * **Run in Standalone Mode (Dev)**:
   ```bash
   ./gradlew runEv
-  # Or: ./gradlew :LwjglPlatform:Standalone:runPv
+  # Or: ./gradlew :LwjglCore:Standalone:runPv
   ```
 * **Clean and Build All Modules**:
   ```bash

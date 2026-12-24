@@ -15,7 +15,7 @@ include 'Shared'
 
 include 'VisionBenchPlugin'
 
-include 'LwjglPlatform'
+include 'LwjglCore'
 include 'DesktopPlatform'
 include 'DesktopPlatform:Standalone'
 include 'BrowserPlatform'

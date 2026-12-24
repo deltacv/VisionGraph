@@ -22,7 +22,6 @@ import com.formdev.flatlaf.demo.HintManager
 import org.deltacv.eocvsim.plugin.api.VisualizerSidebarApi
 import org.deltacv.visiongraph.plugin.VisionGraphPlugin
 import org.deltacv.visiongraph.plugin.project.VisionGraphProjectTree
-import java.awt.Color
 import java.awt.Font
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
@@ -46,9 +45,6 @@ class PaperVisionTabPanel(
     val projectButtonsPanel = PaperVisionTabButtonsPanel(projectList, plugin.visionGraphProjectManager)
 
     val projectListAndButtonsPanel = JPanel()
-
-    val sourceSelectorPanelApi =
-        plugin.eocvSimApi.visualizerApi.visualizerComponentsFactoryApi.createSourceSelectorPanel()
 
     override fun create(target: JPanel) = apiImpl {
         target.layout = GridBagLayout()
@@ -83,10 +79,8 @@ class PaperVisionTabPanel(
                         if (nodeObject is VisionGraphProjectTree.TreeNode.Project) {
                             previousSelectedProjectNode = nodeObject
                             plugin.visionGraphProjectManager.previewProject(nodeObject)
-                            setSourceSelectorEnabled(true)
                         } else {
-                            plugin.visionGraphProjectManager.previewProject(null) // return to papervision default pipeline
-                            setSourceSelectorEnabled(false)
+                            plugin.visionGraphProjectManager.previewProject(null)
                         }
                     }
                 }
@@ -121,22 +115,7 @@ class PaperVisionTabPanel(
             gridy = 0
 
             weightx = 0.5
-            weighty = 0.8
-            fill = GridBagConstraints.BOTH
-
-            insets = Insets(10, 20, 5, 20)
-        })
-
-        sourceSelectorPanelApi.jPanel.border = TitledBorder("Sources").apply {
-            titleFont = titleFont.deriveFont(Font.BOLD)
-            border = EmptyBorder(0, 0, 0, 0)
-        }
-
-        target.add(sourceSelectorPanelApi.jPanel, GridBagConstraints().apply {
-            gridy = 1
-
-            weightx = 0.5
-            weighty = 0.5
+            weighty = 1.0
             fill = GridBagConstraints.BOTH
 
             insets = Insets(10, 20, 5, 20)
@@ -184,53 +163,6 @@ class PaperVisionTabPanel(
         }
     }
 
-    private fun setSourceSelectorEnabled(enabled: Boolean) {
-        sourceSelectorPanelApi.apply {
-            isInteractionEnabled = enabled
-            allowSwitching = enabled
-
-            // Recursively enable/disable and adjust foreground color for graying effect
-            fun setComponentTreeEnabled(component: java.awt.Component, enabled: Boolean) {
-                component.isEnabled = enabled
-
-                if (component is JComponent) {
-                    if (!enabled) {
-                        // Store original foreground if not already stored
-                        if (component.getClientProperty("originalForeground") == null) {
-                            component.putClientProperty("originalForeground", component.foreground)
-                        }
-                        // Apply grayed-out color
-                        val original = component.getClientProperty("originalForeground") as? Color
-                        component.foreground = original?.let {
-                            Color(
-                                (it.red + 128) / 2,
-                                (it.green + 128) / 2,
-                                (it.blue + 128) / 2,
-                                it.alpha
-                            )
-                        }
-                    } else {
-                        // Restore original foreground
-                        val original = component.getClientProperty("originalForeground") as? Color
-                        if (original != null) {
-                            component.foreground = original
-                        }
-                    }
-                }
-
-                if (component is java.awt.Container) {
-                    for (child in component.components) {
-                        setComponentTreeEnabled(child, enabled)
-                    }
-                }
-            }
-
-            setComponentTreeEnabled(jPanel, enabled)
-
-            jPanel.repaint()
-        }
-    }
-
     override val title = "VisionGraph"
 
     override fun onActivated(): Unit = apiImpl {
@@ -247,18 +179,12 @@ class PaperVisionTabPanel(
         }
 
         plugin.eocvSimApi.visualizerApi.viewportApi.setFpsMeterEnabled(false)
-
-        setSourceSelectorEnabled(false)
-
-        sourceSelectorPanelApi.refresh()
     }
 
     override fun onDeactivated() = apiImpl {
         HintManager.hideAllHints()
 
         plugin.eocvSimApi.visualizerApi.viewportApi.setFpsMeterEnabled(true)
-
-        setSourceSelectorEnabled(false)
     }
 }
 

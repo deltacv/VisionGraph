@@ -27,11 +27,19 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
+data class BrowserHttpResponse(
+    val status: Int,
+    val contentType: String? = null,
+    val headers: Map<String, String> = emptyMap(),
+    val body: ByteArray = ByteArray(0)
+)
+
 class BrowserHttpServer(
     private val host: String,
     private val port: Int,
     private val wsPort: Int,
     private val token: String? = null,
+    private val wsPath: String? = null,
     private val onUploadCompleted: (requestId: String, fileName: String?, bytes: ByteArray) -> Unit
 ) {
     private val logger by loggerForThis()
@@ -50,60 +58,7 @@ class BrowserHttpServer(
         srv.executor = Executors.newCachedThreadPool()
 
         srv.createContext("/") { ex ->
-            if (!checkToken(ex)) return@createContext
-            val path = ex.requestURI.path
-            when (path) {
-                "/", "/index.html" -> serveResource(ex, "/web/index.html", "text/html; charset=utf-8")
-                "/app.js" -> serveResource(ex, "/web/app.js", "application/javascript; charset=utf-8")
-                "/webgl_renderer.js" -> serveResource(ex, "/web/webgl_renderer.js", "application/javascript; charset=utf-8")
-                "/style.css" -> serveResource(ex, "/web/style.css", "text/css; charset=utf-8")
-                "/favicon.ico", "/ico/ico_ezv.png" -> serveResource(ex, "/ico/ico_ezv.png", "image/png")
-                "/config.json" -> {
-                    val json = """{"wsPort":$wsPort,"requiresToken":${token != null}}""".toByteArray()
-                    ex.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
-                    ex.sendResponseHeaders(200, json.size.toLong())
-                    ex.responseBody.use { it.write(json) }
-                }
-                else -> {
-                    ex.sendResponseHeaders(404, -1)
-                    ex.close()
-                }
-            }
-        }
-
-        srv.createContext("/api/download/") { ex ->
-            if (!checkToken(ex)) return@createContext
-            pruneExpiredDownloads()
-            val fileToken = ex.requestURI.path.removePrefix("/api/download/")
-            val pending = downloads.remove(fileToken)
-            if (pending == null) {
-                ex.sendResponseHeaders(404, -1)
-                ex.close()
-                return@createContext
-            }
-            ex.responseHeaders.add("Content-Type", "application/octet-stream")
-            ex.responseHeaders.add("Content-Disposition", "attachment; filename=\"${pending.fileName.replace("\"", "_")}\"")
-            ex.sendResponseHeaders(200, pending.content.size.toLong())
-            ex.responseBody.use { it.write(pending.content) }
-        }
-
-        srv.createContext("/api/upload/") { ex ->
-            if (!checkToken(ex)) return@createContext
-            if (ex.requestMethod.uppercase() != "POST") {
-                ex.sendResponseHeaders(405, -1)
-                ex.close()
-                return@createContext
-            }
-            val requestId = ex.requestURI.path.removePrefix("/api/upload/")
-            val rawName = ex.requestHeaders.getFirst("X-File-Name")
-            val fileName = rawName?.let { URLDecoder.decode(it, "UTF-8") }
-            val bytes = ex.requestBody.use { it.readBytes() }
-            onUploadCompleted(requestId, fileName, bytes)
-
-            val ok = """{"status":"OK"}""".toByteArray()
-            ex.responseHeaders.add("Content-Type", "application/json")
-            ex.sendResponseHeaders(200, ok.size.toLong())
-            ex.responseBody.use { it.write(ok) }
+            dispatchExchange(ex)
         }
 
         srv.start()
@@ -111,11 +66,102 @@ class BrowserHttpServer(
         logger.info("Browser HTTP server listening on http://{}:{}", host, port)
     }
 
+    private fun dispatchExchange(ex: HttpExchange) {
+        val body = ex.requestBody.use { it.readBytes() }
+        val response = handleRequest(
+            method = ex.requestMethod,
+            rawPath = ex.requestURI.path,
+            queryString = ex.requestURI.rawQuery,
+            headers = ex.requestHeaders,
+            body = body
+        )
+        if (response.contentType != null) {
+            ex.responseHeaders.add("Content-Type", response.contentType)
+        }
+        for ((key, value) in response.headers) {
+            ex.responseHeaders.add(key, value)
+        }
+        if (response.body.isEmpty() && response.status != 200) {
+            ex.sendResponseHeaders(response.status, -1)
+        } else {
+            ex.sendResponseHeaders(response.status, response.body.size.toLong())
+            ex.responseBody.use { it.write(response.body) }
+        }
+        ex.close()
+    }
+
+    fun handleRequest(
+        method: String,
+        rawPath: String,
+        queryString: String?,
+        headers: Map<String, List<String>>,
+        body: ByteArray
+    ): BrowserHttpResponse {
+        if (!checkToken(queryString, headers)) {
+            return BrowserHttpResponse(status = 401)
+        }
+
+        val path = "/" + rawPath.trimStart('/')
+        return when {
+            path == "/" || path == "/index.html" ->
+                serveResource("/web/index.html", "text/html; charset=utf-8")
+            path == "/app.js" ->
+                serveResource("/web/app.js", "application/javascript; charset=utf-8")
+            path == "/webgl_renderer.js" ->
+                serveResource("/web/webgl_renderer.js", "application/javascript; charset=utf-8")
+            path == "/style.css" ->
+                serveResource("/web/style.css", "text/css; charset=utf-8")
+            path == "/favicon.ico" || path == "/ico/ico_ezv.png" ->
+                serveResource("/ico/ico_ezv.png", "image/png")
+            path == "/config.json" -> {
+                val json = if (wsPath != null) {
+                    """{"wsPath":"$wsPath","requiresToken":${token != null}}"""
+                } else {
+                    """{"wsPort":$wsPort,"requiresToken":${token != null}}"""
+                }
+                BrowserHttpResponse(
+                    status = 200,
+                    contentType = "application/json; charset=utf-8",
+                    body = json.toByteArray()
+                )
+            }
+            path.startsWith("/api/download/") -> {
+                pruneExpiredDownloads()
+                val fileToken = path.removePrefix("/api/download/")
+                val pending = downloads.remove(fileToken)
+                    ?: return BrowserHttpResponse(status = 404)
+                BrowserHttpResponse(
+                    status = 200,
+                    contentType = "application/octet-stream",
+                    headers = mapOf(
+                        "Content-Disposition" to "attachment; filename=\"${pending.fileName.replace("\"", "_")}\""
+                    ),
+                    body = pending.content
+                )
+            }
+            path.startsWith("/api/upload/") -> {
+                if (method.uppercase() != "POST") {
+                    return BrowserHttpResponse(status = 405)
+                }
+                val requestId = path.removePrefix("/api/upload/")
+                val rawName = headerValue(headers, "X-File-Name")
+                val fileName = rawName?.let { URLDecoder.decode(it, "UTF-8") }
+                onUploadCompleted(requestId, fileName, body)
+                BrowserHttpResponse(
+                    status = 200,
+                    contentType = "application/json",
+                    body = """{"status":"OK"}""".toByteArray()
+                )
+            }
+            else -> BrowserHttpResponse(status = 404)
+        }
+    }
+
     fun registerDownload(fileName: String, content: ByteArray): String {
         pruneExpiredDownloads()
         val id = UUID.randomUUID().toString()
         downloads[id] = PendingDownload(fileName, content, System.currentTimeMillis())
-        return "/api/download/$id"
+        return "./api/download/$id"
     }
 
     private fun pruneExpiredDownloads() {
@@ -123,9 +169,12 @@ class BrowserHttpServer(
         downloads.entries.removeIf { now - it.value.createdAtMs > 60_000L }
     }
 
-    private fun checkToken(ex: HttpExchange): Boolean {
+    private fun headerValue(headers: Map<String, List<String>>, name: String): String? =
+        headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value?.firstOrNull()
+
+    private fun checkToken(queryString: String?, headers: Map<String, List<String>>): Boolean {
         if (token == null) return true
-        val query = ex.requestURI.rawQuery ?: ""
+        val query = queryString ?: ""
         val queryToken = query.split("&")
             .mapNotNull { part ->
                 val idx = part.indexOf('=')
@@ -133,25 +182,19 @@ class BrowserHttpServer(
                     URLDecoder.decode(part.substring(idx + 1), "UTF-8")
                 } else null
             }.firstOrNull()
-        val headerToken = ex.requestHeaders.getFirst("Authorization")?.removePrefix("Bearer ")?.trim()
-        if (queryToken == token || headerToken == token) return true
-
-        ex.sendResponseHeaders(401, -1)
-        ex.close()
-        return false
+        val headerToken = headerValue(headers, "Authorization")?.removePrefix("Bearer ")?.trim()
+        return queryToken == token || headerToken == token
     }
 
-    private fun serveResource(ex: HttpExchange, resourcePath: String, contentType: String) {
+    private fun serveResource(resourcePath: String, contentType: String): BrowserHttpResponse {
         val stream = BrowserHttpServer::class.java.getResourceAsStream(resourcePath)
-        if (stream == null) {
-            ex.sendResponseHeaders(404, -1)
-            ex.close()
-            return
-        }
+            ?: return BrowserHttpResponse(status = 404)
         val bytes = stream.use { it.readBytes() }
-        ex.responseHeaders.add("Content-Type", contentType)
-        ex.sendResponseHeaders(200, bytes.size.toLong())
-        ex.responseBody.use { it.write(bytes) }
+        return BrowserHttpResponse(
+            status = 200,
+            contentType = contentType,
+            body = bytes
+        )
     }
 
     fun stop() {

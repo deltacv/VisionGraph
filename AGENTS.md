@@ -5,7 +5,7 @@
 **VisionGraph** is a visual node-based algorithm design environment and multi-pass polyglot compiler for computer vision pipelines. It translates interactive node graphs into production-grade source code across multiple languages (Java, Kotlin, Python) and robotics frameworks (OpenFTC/EasyOpenCV, WPILib, Limelight, standard OpenCV).
 
 The application operates in two distinct modes:
-1. **Standalone Desktop Mode**: A self-contained GLFW/OpenGL desktop application (`LwjglPlatform` / `AppMain`).
+1. **Standalone Desktop Mode**: A self-contained GLFW/OpenGL desktop application (`LwjglCore` / `AppMain`).
 2. **VisionBench / EOCV-Sim Plugin Mode**: An isolated child JVM process (`VisionGraphIpcMain`) communicating with the host simulator via a local WebSocket IPC bridge, supporting Janino in-memory dynamic compilation, live tuner reflection, and SIMD TurboJPEG video streaming.
 
 ---
@@ -14,7 +14,7 @@ The application operates in two distinct modes:
 
 * **`VisionGraph`**: Core visual node editor (Dear ImGui / ImNodes), multi-pass polyglot compiler (`codegen`), AST model (`Value`, `Type`, `Scope`), intermediate values (`GenValue`), v2 typed envelope serialization, and graph model (`Node`, `Attribute`, `AttributeDecomposer`).
 * **`Shared`**: Pure engine abstraction layer (`PaperVisionEngine`, `PaperVisionEngineBridge`), binary wire framing (`ByteMessages`), and client coordinator (`PaperVisionEngineClient`).
-* **`LwjglPlatform`**: Desktop platform implementation using LWJGL3 / GLFW / OpenGL, thread-safe texture upload pipeline (`TextureProcessorQueue`), STB image decoders, and keyboard manager.
+* **`LwjglCore`**: Desktop platform implementation using LWJGL3 / GLFW / OpenGL, thread-safe texture upload pipeline (`TextureProcessorQueue`), STB image decoders, and keyboard manager.
 * **`VisionBenchPlugin`**: Integration plugin for the VisionBench / EOCV-Sim simulator; manages child process lifecycle, Janino in-memory compilation (`SinglePipelineCompiler`), SIMD TurboJPEG image streaming (`MackJPEG`), and tri-process crash recovery (`RecoveryDaemonClientMain`).
 * **`AnnotationProcessor`**: Compile-time Kotlin Symbol Processing (KSP) verifying node constructor contracts and generating ahead-of-time (AOT) registration catalogs for `@PaperNode`.
 

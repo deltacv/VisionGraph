@@ -38,7 +38,7 @@ VisionGraph is engineered around strict separation of concerns across presentati
                         |                                     |
                         v                                     |
               +-------------------+                           |
-              |   LwjglPlatform   |---------------------------+
+              |   LwjglCore   |---------------------------+
               | (GLFW, OpenGL,    |
               |  ImGui Hardware)  |
               +---------+---------+
@@ -58,9 +58,9 @@ VisionGraph is engineered around strict separation of concerns across presentati
 | **`AnnotationProcessor`** | Compile-time Kotlin Symbol Processing (KSP). Generates AOT registration registries for nodes, polymorphic serialization codecs, and message dispatchers using KotlinPoet, eliminating runtime reflection. | `ksp-symbol-processing-api`, `kotlinpoet` |
 | **`Shared`** | Protocol definitions, domain annotations, and binary wire framing. Shared between client UI applications and backend execution runtimes without pulling in rendering or UI dependencies. | `kotlinx-serialization`, `slf4j-api` |
 | **`VisionGraph`** | Core business logic, directed graph model, Dear ImGui / ImNodes visual editor canvas, polyglot code generation compiler, project serialization (v1 and v2), and client engine bridge. | `Shared`, `AnnotationProcessor`, `imgui-java-binding`, `mai18n`, `gson` |
-| **`LwjglPlatform`** | Desktop platform implementation. Concrete hardware bindings for GLFW windowing, OpenGL texture lifecycle, Native File Dialogs (NFD), and STB image loading. | `VisionGraph`, `imgui-java-app`, `lwjgl-bom`, `natives-*` |
-| **`LwjglPlatform:Standalone`** | Standalone desktop application entry point. Configures a `NoOpPaperVisionEngineBridge` to allow visual editing, graph authoring, and code export without requiring an external simulator backend. | `LwjglPlatform`, `logback-classic` |
-| **`VisionBenchPlugin`** | The integration module for VisionBench / EOCV-Sim. Manages dynamic in-memory pipeline compilation (Janino), SIMD TurboJPEG video streaming (`MackJPEG`), external JVM process isolation, and WebSocket-driven crash recovery. | `LwjglPlatform`, `EOCV-Sim:Common`, `EOCV-Sim:Vision`, `janino`, `picocli`, `javalin` |
+| **`LwjglCore`** | Desktop platform implementation. Concrete hardware bindings for GLFW windowing, OpenGL texture lifecycle, Native File Dialogs (NFD), and STB image loading. | `VisionGraph`, `imgui-java-app`, `lwjgl-bom`, `natives-*` |
+| **`LwjglCore:Standalone`** | Standalone desktop application entry point. Configures a `NoOpPaperVisionEngineBridge` to allow visual editing, graph authoring, and code export without requiring an external simulator backend. | `LwjglCore`, `logback-classic` |
+| **`VisionBenchPlugin`** | The integration module for VisionBench / EOCV-Sim. Manages dynamic in-memory pipeline compilation (Janino), SIMD TurboJPEG video streaming (`MackJPEG`), external JVM process isolation, and WebSocket-driven crash recovery. | `LwjglCore`, `EOCV-Sim:Common`, `EOCV-Sim:Vision`, `janino`, `picocli`, `javalin` |
 
 ---
 

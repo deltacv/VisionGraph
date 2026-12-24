@@ -14,14 +14,14 @@ buildscript {
         lwjgl_version = "3.3.2"
         mackjpeg_version = "1.0.5"
 
-        eocvsim_version = '4.2.0'
+        eocvsim_version = '2027.1.0-dev-3'
 
         slf4j_version = "2.0.16"
         log4j_version = "2.24.1"
         logback_classic_version = "1.5.13"
 
         Penv = findProperty('env')
-        if(Penv != null && (Penv != 'dev' && Penv != 'release')) {\
+        if(Penv != null && (Penv != 'dev' && Penv != 'release')) {
             throw new GradleException("Invalid env property, must be 'dev' or 'release'")
         }
 
@@ -54,7 +54,21 @@ allprojects {
         mavenLocal()
         google()
         maven { url "https://maven.pkg.jetbrains.space/public/p/compose/dev" }
+        maven { url "https://frcmaven.wpi.edu/artifactory/release" }
         maven { url 'https://artifacts.openmicroscopy.org/artifactory/ome.releases/' }
+
+        def gprUser = project.findProperty("gpr.user")?.toString() ?: System.getenv("GITHUB_ACTOR")
+        def gprKey = project.findProperty("gpr.key")?.toString() ?: System.getenv("GITHUB_TOKEN")
+        if (gprUser && gprKey) {
+            maven {
+                name = "VisionBenchGitHubPackages"
+                url = uri("https://maven.pkg.github.com/deltacv/VisionBench")
+                credentials {
+                    username = gprUser
+                    password = gprKey
+                }
+            }
+        }
     }
 
     if(env == 'dev') {
