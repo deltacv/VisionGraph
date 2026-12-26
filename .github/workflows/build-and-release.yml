@@ -26,8 +26,8 @@ jobs:
       - name: Build release shadow jar with Gradle
         if: ${{ startsWith(github.ref, 'refs/tags/v') }}
         env:
-          GITHUB_ACTOR: ${{ github.actor }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ secrets.GPR_USER || github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GPR_TOKEN || secrets.GITHUB_TOKEN }}
           PLUGINSIGNING_PRIVATE: ${{ secrets.DELTACV_PLUGINSIGNING_PRIVATE }}
         run: ./gradlew -Penv=release shadowJar -x test
 
@@ -35,8 +35,8 @@ jobs:
       - name: Build dev shadow jar with Gradle
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         env:
-          GITHUB_ACTOR: ${{ github.actor }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ secrets.GPR_USER || github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GPR_TOKEN || secrets.GITHUB_TOKEN }}
           PLUGINSIGNING_PRIVATE: ${{ secrets.DELTACV_PLUGINSIGNING_PRIVATE }}
         run: |
           SHA_SHORT="$(git rev-parse --short HEAD)"

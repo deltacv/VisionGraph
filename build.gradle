@@ -53,9 +53,7 @@ allprojects {
         mavenCentral()
         mavenLocal()
         google()
-        maven { url "https://maven.pkg.jetbrains.space/public/p/compose/dev" }
         maven { url "https://frcmaven.wpi.edu/artifactory/release" }
-        maven { url 'https://artifacts.openmicroscopy.org/artifactory/ome.releases/' }
 
         def gprUser = project.findProperty("gpr.user")?.toString() ?: System.getenv("GITHUB_ACTOR")
         def gprKey = project.findProperty("gpr.key")?.toString() ?: System.getenv("GITHUB_TOKEN")
