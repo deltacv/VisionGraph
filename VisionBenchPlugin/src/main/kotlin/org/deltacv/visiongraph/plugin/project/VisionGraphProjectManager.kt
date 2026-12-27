@@ -18,8 +18,11 @@
 
 package org.deltacv.visiongraph.plugin.project
 
+import com.github.serivesmejia.eocvsim.util.JavaProcess
+import com.github.serivesmejia.eocvsim.util.JavaProcess.SLF4JIOReceiver
 import com.github.serivesmejia.eocvsim.util.SysUtil
 import org.deltacv.common.util.loggerForThis
+import org.deltacv.visiongraph.plugin.VisionGraphIpcMain
 import org.deltacv.eocvsim.plugin.api.EOCVSimApi
 import org.deltacv.eocvsim.plugin.api.PipelineManagerApi
 import org.deltacv.eocvsim.plugin.api.PluginProxyTarget
@@ -58,8 +61,13 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.lang.ref.WeakReference
 import java.nio.file.FileAlreadyExistsException
+import java.nio.file.Files
 import java.nio.file.Path
+import java.security.MessageDigest
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.JFileChooser
 import javax.swing.JOptionPane
 import javax.swing.SwingUtilities
@@ -97,8 +105,14 @@ class VisionGraphProjectManager(
     private val workspaceKey: String
         get() = "${eocvSim.workspaceApi.projectName}_${projectFs.hash}".replace(Regex("[^A-Za-z0-9_.-]"), "_")
 
-    private val latestSourceFolder: Path
-        get() = pluginFileSystem.getPath("/.latest_source", workspaceKey)
+    private val workspaceCacheRoot: Path
+        get() = pluginFileSystem.getPath("/", workspaceKey)
+
+    private val codegenExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "VisionGraph-HeadlessCodeGen").apply { isDaemon = true }
+    }
+    private val codegenInFlight = AtomicBoolean(false)
+    private val failedCodeGenHashes = ConcurrentHashMap<String, String>()
 
     val onMainUpdate = eocvSim.mainLoopHook
 
@@ -854,7 +868,7 @@ class VisionGraphProjectManager(
                             consecutiveCrashRestarts
                         )
                         attachWebExitHandler(proxyHandle, browserFrontend)
-                        VisionGraphProcessRunner.execPaperVision(classpath, remoteUi = true)
+                        VisionGraphProcessRunner.execPaperVision(classpath, remoteUi = true, hosted = true)
                         return@synchronized
                     }
                     logger.error("VisionGraph daemon crashed repeatedly; stopping auto-restart")
@@ -890,7 +904,7 @@ class VisionGraphProjectManager(
 
         attachWebExitHandler(proxyHandle, browserFrontend)
 
-        VisionGraphProcessRunner.execPaperVision(classpath, remoteUi = true)
+        VisionGraphProcessRunner.execPaperVision(classpath, remoteUi = true, hosted = true)
         return activeWebProxyBasePath ?: proxyHandle.basePath
     }
 
@@ -992,6 +1006,7 @@ class VisionGraphProjectManager(
             Json.encodeToString(paperVisionProjectFrom(project, json)),
             createParents = true
         )
+        syncGraphsToPipelineManager()
     }
 
     fun findProject(path: String, name: String): VisionGraphProjectTree.TreeNode.Project? {
@@ -1121,20 +1136,52 @@ class VisionGraphProjectManager(
         logger.info("Recovered project ${recoveredProject.originalProjectPath} from ${recoveredProject.date}")
     }
 
-    private fun latestSourcePathFor(project: VisionGraphProjectTree.TreeNode.Project?): Path {
-        val folderRel = if (project == null) "" else (findProjectFolderPath(project)?.toString() ?: "").trimStart('/')
-        val prefix = if (folderRel.isEmpty()) "" else "${folderRel.replace("/", "_")}_"
-        val baseName = if (project == null) {
-            "unsaved_project_${System.currentTimeMillis()}"
-        } else {
-            VisionGraphProjectTree.stripGraphExtension(project.name)
+    private fun cacheBasePathFor(project: VisionGraphProjectTree.TreeNode.Project?): Pair<Path, String> {
+        if (project == null) {
+            return workspaceCacheRoot to "unsaved_project_${System.currentTimeMillis()}"
         }
-        return latestSourceFolder.resolve("${prefix}$baseName.java")
+        val relDir = (findProjectFolderPath(project)?.toString() ?: "")
+            .replace('\\', '/')
+            .trim('/')
+        val dir = if (relDir.isEmpty()) workspaceCacheRoot else workspaceCacheRoot.resolve(relDir)
+        val baseName = VisionGraphProjectTree.stripGraphExtension(project.name)
+        return dir to baseName
+    }
+
+    private fun latestSourcePathFor(project: VisionGraphProjectTree.TreeNode.Project?): Path {
+        val (dir, baseName) = cacheBasePathFor(project)
+        return dir.resolve("$baseName.java")
+    }
+
+    private fun latestHashPathFor(project: VisionGraphProjectTree.TreeNode.Project): Path {
+        val (dir, baseName) = cacheBasePathFor(project)
+        return dir.resolve("$baseName.sha256")
+    }
+
+    private fun computePaperProjHash(project: VisionGraphProjectTree.TreeNode.Project): String? {
+        return runCatching {
+            val content = readProjectFile(project)
+            val digest = MessageDigest.getInstance("SHA-256").digest(content.toByteArray(Charsets.UTF_8))
+            digest.joinToString("") { "%02x".format(it) }
+        }.getOrNull()
+    }
+
+    private fun isCacheValid(project: VisionGraphProjectTree.TreeNode.Project, currentHash: String?): Boolean {
+        if (currentHash == null) return false
+        val srcPath = latestSourcePathFor(project)
+        val hashPath = latestHashPathFor(project)
+        if (!pluginFileSystem.exists(srcPath) || !pluginFileSystem.exists(hashPath)) return false
+        return runCatching { pluginFileSystem.readText(hashPath).trim() == currentHash }.getOrDefault(false)
     }
 
     fun saveLatestSource(source: String, project: VisionGraphProjectTree.TreeNode.Project? = currentProject) {
         val sourceFile = latestSourcePathFor(project)
         pluginFileSystem.writeText(sourceFile, source, createParents = true)
+        if (project != null) {
+            computePaperProjHash(project)?.let { hash ->
+                pluginFileSystem.writeText(latestHashPathFor(project), hash, createParents = true)
+            }
+        }
     }
 
     private fun graphClassNameFor(
@@ -1219,6 +1266,101 @@ class VisionGraphProjectManager(
     }
 
     fun syncGraphsToPipelineManager() {
+        val snapshotProjects = projects.toList()
+        val baseNameCounts = snapshotProjects
+            .groupingBy { VisionGraphProjectTree.stripGraphExtension(it.name) }
+            .eachCount()
+        val duplicateBaseNames = baseNameCounts.filterValues { it > 1 }.keys
+
+        data class StaleEntry(
+            val node: VisionGraphProjectTree.TreeNode.Project,
+            val className: String,
+            val hash: String,
+            val pathKey: String
+        )
+
+        val staleEntries = mutableListOf<StaleEntry>()
+        for (graphNode in snapshotProjects) {
+            val hash = computePaperProjHash(graphNode) ?: continue
+            val pathKey = findProjectPath(graphNode)?.toString() ?: graphNode.name
+            if (!isCacheValid(graphNode, hash) && failedCodeGenHashes[pathKey] != hash) {
+                staleEntries.add(
+                    StaleEntry(
+                        node = graphNode,
+                        className = graphClassNameFor(graphNode, duplicateBaseNames),
+                        hash = hash,
+                        pathKey = pathKey
+                    )
+                )
+            }
+        }
+
+        if (staleEntries.isNotEmpty() && codegenInFlight.compareAndSet(false, true)) {
+            codegenExecutor.submit {
+                var anyUpdated = false
+                val tempDir = Files.createTempDirectory("vg-headless-codegen").toFile()
+                try {
+                    val tasks = mutableListOf<VisionGraphIpcMain.CodeGenTask>()
+                    val taskMeta = mutableListOf<Pair<StaleEntry, java.io.File>>()
+                    for ((idx, entry) in staleEntries.withIndex()) {
+                        val decoded = runCatching {
+                            Json.decodeFromString<VisionGraphProject>(readProjectFile(entry.node))
+                        }.getOrNull()
+                        if (decoded == null) {
+                            failedCodeGenHashes[entry.pathKey] = entry.hash
+                            continue
+                        }
+                        val inFile = java.io.File(tempDir, "in_$idx.json")
+                        val outFile = java.io.File(tempDir, "out_$idx.java")
+                        inFile.writeText(Json.encodeToString(decoded.data))
+                        tasks.add(
+                            VisionGraphIpcMain.CodeGenTask(
+                                className = entry.className,
+                                inputJsonPath = inFile.absolutePath,
+                                outputJavaPath = outFile.absolutePath
+                            )
+                        )
+                        taskMeta.add(entry to outFile)
+                    }
+
+                    if (tasks.isNotEmpty()) {
+                        val manifestFile = java.io.File(tempDir, "manifest.json")
+                        manifestFile.writeText(Json.encodeToString(tasks))
+
+                        val exitCode = JavaProcess.execClasspath(
+                            VisionGraphIpcMain::class.java,
+                            SLF4JIOReceiver(logger),
+                            classpath,
+                            listOf("-Djava.awt.headless=true"),
+                            listOf("--codegen=${manifestFile.absolutePath}")
+                        )
+                        logger.info("Headless batch codegen finished with exit code {} ({} graphs)", exitCode, tasks.size)
+
+                        for ((entry, outFile) in taskMeta) {
+                            if (outFile.exists()) {
+                                val generated = outFile.readText()
+                                pluginFileSystem.writeText(latestSourcePathFor(entry.node), generated, createParents = true)
+                                pluginFileSystem.writeText(latestHashPathFor(entry.node), entry.hash, createParents = true)
+                                failedCodeGenHashes.remove(entry.pathKey)
+                                anyUpdated = true
+                            } else {
+                                failedCodeGenHashes[entry.pathKey] = entry.hash
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    logger.warn("Headless batch codegen failed", e)
+                } finally {
+                    tempDir.deleteRecursively()
+                    codegenInFlight.set(false)
+                }
+
+                if (anyUpdated) {
+                    syncGraphsToPipelineManager()
+                }
+            }
+        }
+
         onMainUpdate.once {
             val pm = eocvSim.pipelineManagerApi
 
@@ -1228,12 +1370,7 @@ class VisionGraphProjectManager(
             pm.removeAllPipelinesFrom(PipelineManagerApi.PipelineSource.PLUGIN)
             registeredGraphClasses.clear()
 
-            val baseNameCounts = projects
-                .groupingBy { VisionGraphProjectTree.stripGraphExtension(it.name) }
-                .eachCount()
-            val duplicateBaseNames = baseNameCounts.filterValues { it > 1 }.keys
-
-            for (graphNode in projects) {
+            for (graphNode in snapshotProjects) {
                 val clazz = compilePreviewOrPlaceholderClass(graphNode, duplicateBaseNames) ?: continue
                 pm.addPipelineClass(
                     clazz,

@@ -1,7 +1,8 @@
 name = "VisionGraph"
-namespace = "org.deltacv.visiongraph"
 author = "deltacv"
 author-email = "dev@deltacv.org"
+
+namespace = "org.deltacv.visiongraph"
 version = "{{version}}" # This will be replaced by Gradle using the artifact version
 description = "Create your custom OpenCV algorithms using a user-friendly node editor, inspired by industry-leading interfaces! Quickly prototype your vision as you edit. "
 

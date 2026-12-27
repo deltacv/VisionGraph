@@ -182,6 +182,7 @@ class NodeEditor(val visionGraph: VisionGraph, private val keyManager: KeyManage
     private var currentContextMenuPopup: ContextMenuPopup? = null
 
     // Display
+    var showPrevizStreamWindow: Boolean = true
     val outputImageDisplay by lazy { ImageDisplay(visionGraph.previzManager.stream) }
     val streamWindow by lazy { ImageDisplayWindow(outputImageDisplay, isCloseable = false) }
 
@@ -351,6 +352,7 @@ class NodeEditor(val visionGraph: VisionGraph, private val keyManager: KeyManage
         }
 
         visionGraph.previzManager.onPrevizStart {
+            if (!showPrevizStreamWindow) return@onPrevizStart
             if(!streamWindowGroup.hasEnabled) {
                 streamWindowGroup.enable()
             } else {

@@ -60,7 +60,7 @@ object VisionGraphProcessRunner {
     @Volatile
     private var currentJob: Future<*>? = null
 
-    fun execPaperVision(classpath: String, remoteUi: Boolean = false) {
+    fun execPaperVision(classpath: String, remoteUi: Boolean = false, hosted: Boolean = false) {
         if(isRunning) return
 
         isRunning = true
@@ -77,6 +77,7 @@ object VisionGraphProcessRunner {
                     add("-q")
                     add("-i=${paperVisionEngine.server.port}")
                     if (remoteUi) add("--remoteui")
+                    if (hosted) add("--hosted")
                 }
 
                 exitCode = if(!remoteUi && SysUtil.OS == SysUtil.OperatingSystem.MACOS) {

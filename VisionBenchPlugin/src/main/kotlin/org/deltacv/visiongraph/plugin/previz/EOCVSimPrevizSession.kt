@@ -57,37 +57,33 @@ class EOCVSimPrevizSession(
 
     private var isChangingPipeline = false
 
+    @Volatile
+    private var controlHandle: PipelineManagerApi.PipelineControlHandle? = null
+
+    @Volatile
+    private var lastWatchdogRenewMs: Long = 0L
+
     init {
-        eocvSimApi.pipelineManagerApi.onPipelineChangeHook {
-            if (!previzRunning) {
-                it.detach()
-                return@onPipelineChangeHook
+        controlHandle = eocvSimApi.pipelineManagerApi.acquirePipelineControl(
+            reason = "Live Previz ($sessionName)",
+            ttlMs = 5000L,
+            onReleaseRequested = {
+                stopPreviz()
             }
+        )
+        lastWatchdogRenewMs = System.currentTimeMillis()
 
-            if (latestClass == null || isChangingPipeline) return@onPipelineChangeHook
-
-            val current = eocvSimApi.pipelineManagerApi.currentOpenCvPipeline() ?: return@onPipelineChangeHook
-
-            if (previzRunning && current.javaClass != latestClass) {
-                // Temporarily disable the listener
-                isChangingPipeline = true
-
-                eocvSimApi.pipelineManagerApi.changePipelineAnonymous(latestClass!!, force = true)
-
-                latestPipeline = eocvSimApi.pipelineManagerApi.currentOpenCvPipeline()
-
-                latestVirtualReflect = latestPipeline?.let { JvmVirtualReflection.contextOf(it) }
-
-                // Re-enable the listener after the change
-                isChangingPipeline = false
+        eocvSimApi.mainLoopHook { hook ->
+            if (!previzRunning || !VisionGraphProcessRunner.isRunning) {
+                hook.detach()
+                controlHandle?.release()
+                controlHandle = null
+                return@mainLoopHook
             }
-        }
-
-        eocvSimApi.pipelineManagerApi.onPauseHook {
-            if (previzRunning) {
-                eocvSimApi.pipelineManagerApi.resume()
-            } else {
-                it.detach()
+            val now = System.currentTimeMillis()
+            if (now - lastWatchdogRenewMs >= 1500L) {
+                lastWatchdogRenewMs = now
+                controlHandle?.renew()
             }
         }
 
@@ -163,6 +159,8 @@ class EOCVSimPrevizSession(
     }
 
     fun handlePrevizPing() {
+        controlHandle?.renew()
+        lastWatchdogRenewMs = System.currentTimeMillis()
         eocvSimApi.mainLoopHook.once {
             if (!isChangingPipeline &&
                 eocvSimApi.pipelineManagerApi.currentOpenCvPipeline()?.javaClass != latestClass &&
@@ -178,6 +176,9 @@ class EOCVSimPrevizSession(
         previzRunning = false
 
         logger.info("Stopping previz session $sessionName")
+
+        controlHandle?.release()
+        controlHandle = null
 
         if (streamer is EOCVSimEngineImageStreamer) {
             streamer.stop()
