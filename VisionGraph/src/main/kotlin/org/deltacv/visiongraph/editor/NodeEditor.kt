@@ -213,6 +213,13 @@ class NodeEditor(val visionGraph: VisionGraph, private val keyManager: KeyManage
 
         emptyStateWindow.enable()
 
+        onNodeInsert {
+            onEditorChange.run()
+        }
+        onLink {
+            onEditorChange.run()
+        }
+
         PaperEventHandler.batchOnce(GuidedTourWindow.onStart, onNodeInsert, onLink, onEditorPan) {
             emptyStateWindow.delete()
         }
@@ -378,7 +385,14 @@ class NodeEditor(val visionGraph: VisionGraph, private val keyManager: KeyManage
             node.editor = this
             node.draw()
 
-            if (node.hasChanged()) {
+            var nodeChanged = false
+            val listenerId = node.onChange {
+                nodeChanged = true
+            }
+            node.processChanges()
+            node.onChange.removeListener(listenerId)
+
+            if (nodeChanged) {
                 onEditorChange.run()
             }
         }
@@ -540,14 +554,21 @@ class NodeEditor(val visionGraph: VisionGraph, private val keyManager: KeyManage
 
     fun undo() {
         logger.info("undo | stack; size: ${visionGraph.actions.size}, pointer: ${visionGraph.actions.stackPointer}, peek: ${visionGraph.actions.peek()}")
-        visionGraph.actions.peekAndPushback()?.undo()
+        val action = visionGraph.actions.peekAndPushback()
+        if (action != null) {
+            action.undo()
+            onEditorChange.run()
+        }
         pasteCount = 0
     }
 
     fun redo() {
         logger.info("redo | stack; size: ${visionGraph.actions.size}, pointer: ${visionGraph.actions.stackPointer}, peek: ${visionGraph.actions.peek()}")
         visionGraph.actions.pushforwardIfNonNull()
-        visionGraph.actions.peek()?.execute()
+        visionGraph.actions.peek()?.let {
+            it.execute()
+            onEditorChange.run()
+        }
     }
 
     fun cut(overrideSelection: List<Node<*>>? = null) {
@@ -557,6 +578,7 @@ class NodeEditor(val visionGraph: VisionGraph, private val keyManager: KeyManage
         copy(overrideSelection)
 
         DeleteNodesAction(selectedNodesList).enable()
+        onEditorChange.run()
     }
 
     fun copy(overrideSelection: List<Node<*>>? = null) {
@@ -600,6 +622,7 @@ class NodeEditor(val visionGraph: VisionGraph, private val keyManager: KeyManage
         updatePasteState()
         positionPastedNodes(nodes)
         CreateNodesAction(nodes).enable()
+        onEditorChange.run()
 
         if (cutting) {
             clipboard = null
@@ -862,6 +885,7 @@ class NodeEditor(val visionGraph: VisionGraph, private val keyManager: KeyManage
         ImNodes.getSelectedNodes(selectedNodes)
 
         val nodesToDelete = mutableListOf<Node<*>>()
+        var deletedDirectly = false
 
         for (nodeId in selectedNodes) {
             try {
@@ -869,13 +893,19 @@ class NodeEditor(val visionGraph: VisionGraph, private val keyManager: KeyManage
 
                 if (node?.joinActionStack == true) {
                     nodesToDelete.add(node)
-                } else node?.delete()
+                } else if (node != null) {
+                    node.delete()
+                    deletedDirectly = true
+                }
             } catch (_: Exception) {
             }
         }
 
         if (nodesToDelete.isNotEmpty()) {
             DeleteNodesAction(nodesToDelete).enable()
+            onEditorChange.run()
+        } else if (deletedDirectly) {
+            onEditorChange.run()
         }
     }
 
@@ -897,6 +927,7 @@ class NodeEditor(val visionGraph: VisionGraph, private val keyManager: KeyManage
 
         if (linksToDelete.isNotEmpty()) {
             DeleteLinksAction(linksToDelete).enable()
+            onEditorChange.run()
         }
     }
 

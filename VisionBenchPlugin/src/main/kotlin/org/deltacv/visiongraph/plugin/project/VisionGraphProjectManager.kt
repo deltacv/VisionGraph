@@ -39,6 +39,7 @@ import org.deltacv.visiongraph.plugin.engine.message.DiscardCurrentRecoveryMessa
 import org.deltacv.visiongraph.plugin.engine.message.EditorChangeMessage
 import org.deltacv.visiongraph.plugin.engine.message.GetCurrentProjectMessage
 import org.deltacv.visiongraph.plugin.engine.message.SaveCurrentProjectMessage
+import org.deltacv.visiongraph.plugin.engine.message.response.SwitchProjectResponse
 import org.deltacv.visiongraph.plugin.gui.eocvsim.dialog.VisionGraphDialogFactory
 import org.deltacv.visiongraph.plugin.remoteui.browser.BrowserUiFrontend
 import org.deltacv.visiongraph.plugin.remoteui.skiko.SkikoDrawDataPanel
@@ -85,7 +86,7 @@ class VisionGraphProjectManager(
 
     /**
      * Relative directory inside the project where new VisionGraph files are created.
-     * Reads "graphs" from eocvsim_workspace.json -> plugins["deltacv:VisionGraph"].paths["graphs"],
+     * Reads "graphs" from eocvsim_workspace.json -> plugins["org.deltacv.visiongraph"].paths["graphs"],
      * defaulting to "visiongraph" for hybrid projects or "." if graphs already sit at root.
      */
     val graphsRelativeRoot: String
@@ -183,11 +184,15 @@ class VisionGraphProjectManager(
     fun init() {
         engine.setMessageHandlerOf<DiscardCurrentRecoveryMessage> {
             discardCurrentRecovery()
+            latestUnsavedJson = null
+            setCurrentDirty(false)
             respond(OkResponse())
         }
 
         engine.setMessageHandlerOf<SaveCurrentProjectMessage> {
             saveCurrentProject(message.json)
+            latestUnsavedJson = null
+            setCurrentDirty(false)
             respond(OkResponse())
         }
 
@@ -197,7 +202,9 @@ class VisionGraphProjectManager(
 
         engine.setMessageHandlerOf<EditorChangeMessage> {
             if (currentProject != null) {
+                latestUnsavedJson = message.json
                 sendRecoveryProject(currentProject!!, message.json)
+                setCurrentDirty(true)
             }
         }
 
@@ -584,6 +591,38 @@ class VisionGraphProjectManager(
     @Volatile
     private var activeWebProxyBasePath: String? = null
 
+    @Volatile
+    private var activeWebProxyDir: String? = null
+
+    @Volatile
+    private var currentProjectDirty: Boolean = false
+
+    @Volatile
+    private var latestUnsavedJson: JsonElement? = null
+
+    @Volatile
+    private var intentionalWebStop: Boolean = false
+
+    @Volatile
+    private var lastCrashRestartAtMs: Long = 0L
+
+    @Volatile
+    private var consecutiveCrashRestarts: Int = 0
+
+    private val webEditorLock = Any()
+
+    private fun setCurrentDirty(dirty: Boolean) {
+        currentProjectDirty = dirty
+        val rel = currentProject?.let { findProjectPath(it) }?.toString()?.replace('\\', '/')?.trimStart('/') ?: return
+        eocvSim.workspaceApi.notifyFileEditorDirtyChanged(rel, dirty)
+    }
+
+    fun isWebEditorDirty(relativePath: String): Boolean {
+        val normalized = relativePath.replace('\\', '/').trimStart('/')
+        val currentRel = currentProject?.let { findProjectPath(it) }?.toString()?.replace('\\', '/')?.trimStart('/')
+        return currentRel == normalized && currentProjectDirty
+    }
+
     fun openProject(project: VisionGraphProjectTree.TreeNode.Project) {
         if (eocvSim.runtimeMode == EOCVSimApi.RuntimeMode.HEADLESS) {
             logger.warn("VisionGraph visual editor is not available in headless CLI mode.")
@@ -633,42 +672,202 @@ class VisionGraphProjectManager(
                 WorkspaceActionResult(success = true, refreshWorkspace = false)
             }
             EOCVSimApi.RuntimeMode.SERVER -> {
-                if (!isProjectOpen.compareAndSet(false, true)) {
-                    val existingUrl = activeWebProxyBasePath
-                    return if (existingUrl != null && VisionGraphProcessRunner.isRunning) {
-                        WorkspaceActionResult(success = true, openUrl = existingUrl, refreshWorkspace = false)
-                    } else {
-                        WorkspaceActionResult(success = false, message = "VisionGraph editor is already open.")
-                    }
-                }
-                if (VisionGraphProcessRunner.isRunning) {
-                    isProjectOpen.set(false)
-                    val existingUrl = activeWebProxyBasePath
-                    return if (existingUrl != null) {
-                        WorkspaceActionResult(success = true, openUrl = existingUrl, refreshWorkspace = false)
-                    } else {
-                        WorkspaceActionResult(success = false, message = "VisionGraph editor is already running.")
-                    }
-                }
+                val rel = findProjectPath(graphNode)?.toString()?.replace('\\', '/')?.trimStart('/')
+                    ?: "${graphNode.name}.paperproj"
+                WorkspaceActionResult(
+                    success = true,
+                    openUrl = "#code:$rel",
+                    refreshWorkspace = false
+                )
+            }
+        }
+    }
 
-                try {
-                    currentPaperVisionProject = Json.decodeFromString<VisionGraphProject>(readProjectFile(graphNode))
-                    currentProject = graphNode
-                    val basePath = openWithServerWebProxy(graphNode)
+    fun openGraphByRelativePath(relativePath: String): WorkspaceActionResult {
+        if (eocvSim.runtimeMode != EOCVSimApi.RuntimeMode.SERVER) {
+            return WorkspaceActionResult(
+                success = false,
+                message = "Inline web editor is only available in server mode."
+            )
+        }
+        val normalized = relativePath.replace('\\', '/').trimStart('/')
+
+        synchronized(webEditorLock) {
+            val currentRel = currentProject?.let { findProjectPath(it) }?.toString()?.replace('\\', '/')?.trimStart('/')
+            val existingDir = activeWebProxyDir
+            if (isProjectOpen.get() && VisionGraphProcessRunner.isRunning && currentRel == normalized && existingDir != null) {
+                return WorkspaceActionResult(success = true, openUrl = existingDir, refreshWorkspace = false)
+            }
+
+            var targetNode = projects.firstOrNull {
+                findProjectPath(it)?.toString()?.replace('\\', '/')?.trimStart('/') == normalized
+            }
+            if (targetNode == null) {
+                refresh()
+                targetNode = projects.firstOrNull {
+                    findProjectPath(it)?.toString()?.replace('\\', '/')?.trimStart('/') == normalized
+                }
+            }
+            if (targetNode == null) {
+                return WorkspaceActionResult(
+                    success = false,
+                    message = "VisionGraph file not found in project: $normalized"
+                )
+            }
+
+            // Daemon already running: hot-swap the active project in-place instead of restarting the JVM
+            if (isProjectOpen.get() && VisionGraphProcessRunner.isRunning && existingDir != null) {
+                return try {
+                    val decoded = Json.decodeFromString<VisionGraphProject>(readProjectFile(targetNode))
+                    currentPaperVisionProject = decoded
+                    currentProject = targetNode
+                    latestUnsavedJson = null
+                    setCurrentDirty(false)
+                    VisionGraphProcessRunner.paperVisionEngine.sendResponse(SwitchProjectResponse(decoded.data))
                     WorkspaceActionResult(
                         success = true,
-                        openUrl = basePath,
+                        openUrl = existingDir,
                         refreshWorkspace = false
                     )
                 } catch (t: Throwable) {
-                    isProjectOpen.set(false)
-                    currentProject = null
-                    logger.error("Failed to open VisionGraph web editor for ${graphNode.name}", t)
+                    logger.error("Failed to switch VisionGraph daemon project to $normalized", t)
                     WorkspaceActionResult(
                         success = false,
-                        message = "Failed to open VisionGraph editor: ${t.message ?: t.javaClass.simpleName}"
+                        message = "Failed to switch VisionGraph project: ${t.message ?: t.javaClass.simpleName}"
                     )
                 }
+            }
+
+            if (isProjectOpen.get() || VisionGraphProcessRunner.isRunning) {
+                closeWebEditorLocked()
+            }
+
+            if (!isProjectOpen.compareAndSet(false, true)) {
+                return WorkspaceActionResult(
+                    success = false,
+                    message = "VisionGraph editor is busy."
+                )
+            }
+
+            return try {
+                currentPaperVisionProject = Json.decodeFromString<VisionGraphProject>(readProjectFile(targetNode))
+                currentProject = targetNode
+                openWithServerWebProxy(targetNode)
+                WorkspaceActionResult(
+                    success = true,
+                    openUrl = activeWebProxyDir ?: activeWebProxyBasePath,
+                    refreshWorkspace = false
+                )
+            } catch (t: Throwable) {
+                isProjectOpen.set(false)
+                currentProject = null
+                logger.error("Failed to open VisionGraph inline editor for $normalized", t)
+                WorkspaceActionResult(
+                    success = false,
+                    message = "Failed to open VisionGraph editor: ${t.message ?: t.javaClass.simpleName}"
+                )
+            }
+        }
+    }
+
+    fun saveCurrentWebEditor(relativePath: String): WorkspaceActionResult {
+        val normalized = relativePath.replace('\\', '/').trimStart('/')
+        synchronized(webEditorLock) {
+            val currentRel = currentProject?.let { findProjectPath(it) }?.toString()?.replace('\\', '/')?.trimStart('/')
+            if (currentRel != normalized || !VisionGraphProcessRunner.isRunning) {
+                return WorkspaceActionResult(success = false, message = "VisionGraph editor is not active for $normalized")
+            }
+            val unsaved = latestUnsavedJson
+            if (unsaved != null) {
+                saveCurrentProject(unsaved)
+                discardCurrentRecovery()
+                latestUnsavedJson = null
+            }
+            setCurrentDirty(false)
+            return WorkspaceActionResult(success = true, message = "Saved $normalized")
+        }
+    }
+
+    fun discardWebEditorChanges(relativePath: String) {
+        val normalized = relativePath.replace('\\', '/').trimStart('/')
+        synchronized(webEditorLock) {
+            val currentRel = currentProject?.let { findProjectPath(it) }?.toString()?.replace('\\', '/')?.trimStart('/')
+            if (currentRel == normalized) {
+                discardCurrentRecovery()
+                latestUnsavedJson = null
+                setCurrentDirty(false)
+            }
+        }
+    }
+
+    fun closeWebEditorIfMatching(relativePath: String) {
+        val normalized = relativePath.replace('\\', '/').trimStart('/')
+        synchronized(webEditorLock) {
+            val currentRel = currentProject?.let { findProjectPath(it) }?.toString()?.replace('\\', '/')?.trimStart('/')
+            if (currentRel == normalized) {
+                // Keep daemon warm for instant subsequent opens; just clear active project/dirty state
+                latestUnsavedJson = null
+                setCurrentDirty(false)
+                currentProject = null
+            }
+        }
+    }
+
+    private fun closeWebEditorLocked() {
+        intentionalWebStop = true
+        runCatching { VisionGraphProcessRunner.stopPaperVision() }
+        val deadline = System.currentTimeMillis() + 3000L
+        while ((VisionGraphProcessRunner.isRunning || isProjectOpen.get()) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(40)
+        }
+        isProjectOpen.set(false)
+        activeWebProxyBasePath = null
+        activeWebProxyDir = null
+        currentProjectDirty = false
+        latestUnsavedJson = null
+        currentProject = null
+    }
+
+    private fun attachWebExitHandler(
+        proxyHandle: org.deltacv.eocvsim.plugin.api.PluginProxyHandle,
+        browserFrontend: BrowserUiFrontend
+    ) {
+        val engine = VisionGraphProcessRunner.paperVisionEngine
+        VisionGraphProcessRunner.onPaperVisionExit.once {
+            synchronized(webEditorLock) {
+                val exitCode = VisionGraphProcessRunner.lastExitCode
+                val activeNode = currentProject
+                if (!intentionalWebStop && activeNode != null && exitCode != 0) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastCrashRestartAtMs > 15_000L) {
+                        consecutiveCrashRestarts = 0
+                    }
+                    if (consecutiveCrashRestarts < 3) {
+                        consecutiveCrashRestarts++
+                        lastCrashRestartAtMs = now
+                        latestUnsavedJson?.let { unsaved ->
+                            currentPaperVisionProject = paperVisionProjectFrom(activeNode, unsaved)
+                        }
+                        logger.warn(
+                            "VisionGraph daemon exited unexpectedly (code={}), restarting in-place (attempt {}/3)",
+                            exitCode,
+                            consecutiveCrashRestarts
+                        )
+                        attachWebExitHandler(proxyHandle, browserFrontend)
+                        VisionGraphProcessRunner.execPaperVision(classpath, remoteUi = true)
+                        return@synchronized
+                    }
+                    logger.error("VisionGraph daemon crashed repeatedly; stopping auto-restart")
+                }
+
+                isProjectOpen.set(false)
+                activeWebProxyBasePath = null
+                activeWebProxyDir = null
+                latestUnsavedJson = null
+                setCurrentDirty(false)
+                engine.attachFrontend(null)
+                runCatching { proxyHandle.close() }
+                browserFrontend.stop()
             }
         }
     }
@@ -683,16 +882,13 @@ class VisionGraphProjectManager(
                 wsHandler = browserFrontend.createWsHandler()
             )
         )
+        intentionalWebStop = false
+        consecutiveCrashRestarts = 0
+        activeWebProxyDir = proxyHandle.basePath
         activeWebProxyBasePath = "${proxyHandle.basePath}index.html"
         engine.attachFrontend(browserFrontend)
 
-        VisionGraphProcessRunner.onPaperVisionExit.once {
-            isProjectOpen.set(false)
-            activeWebProxyBasePath = null
-            engine.attachFrontend(null)
-            runCatching { proxyHandle.close() }
-            browserFrontend.stop()
-        }
+        attachWebExitHandler(proxyHandle, browserFrontend)
 
         VisionGraphProcessRunner.execPaperVision(classpath, remoteUi = true)
         return activeWebProxyBasePath ?: proxyHandle.basePath

@@ -42,6 +42,7 @@ import org.deltacv.visiongraph.serialization.v2.PaperVisionProject
 import org.deltacv.visiongraph.serialization.v2.json.JsonCodec
 import org.deltacv.visiongraph.util.loggerForThis
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import picocli.CommandLine
 import java.util.concurrent.Callable
 import kotlin.system.exitProcess
@@ -60,6 +61,15 @@ class VisionGraphIpcMain : Callable<Int?> {
 
     private var userCloseRequestsCount = 0
 
+    @Volatile
+    private var suppressChangeEvents = false
+
+    @Volatile
+    private var loadGeneration = 0
+
+    @Volatile
+    private var baselineJson: JsonElement? = null
+
     private val logger by loggerForThis()
 
     override fun call(): Int {
@@ -70,49 +80,75 @@ class VisionGraphIpcMain : Callable<Int?> {
         if (remoteUi) {
             val headlessApp = HeadlessRemoteUiApp(bridge, false)
             visionGraph = headlessApp.visionGraph
-            configureVisionGraph(visionGraph)
+            configureVisionGraph(visionGraph, bridge)
             headlessApp.run()
         } else {
             val app = LWJGLVisionGraphApp(bridge, false)
             visionGraph = app.visionGraph
-            configureVisionGraph(visionGraph)
+            configureVisionGraph(visionGraph, bridge)
             Application.launch(app)
         }
 
         return 0
     }
 
-    private fun configureVisionGraph(visionGraph: VisionGraph) {
+    private fun scheduleSettleAfterApply(visionGraph: VisionGraph, gen: Int, remainingFrames: Int) {
+        visionGraph.onUpdate.once {
+            if (gen != loadGeneration) return@once
+            if (remainingFrames > 0) {
+                scheduleSettleAfterApply(visionGraph, gen, remainingFrames - 1)
+            } else {
+                baselineJson = runCatching {
+                    JsonCodec().encodeToJsonElement(PaperVisionProject.from(visionGraph))
+                }.getOrNull()
+                suppressChangeEvents = false
+            }
+        }
+    }
+
+    private fun applyProjectJson(visionGraph: VisionGraph, json: JsonElement) {
+        visionGraph.onUpdate.once {
+            val gen = ++loadGeneration
+            suppressChangeEvents = true
+            baselineJson = null
+            try {
+                try {
+                    JsonCodec().decode(json, PaperVisionProject()).apply(visionGraph)
+                } catch (e: Exception) {
+                    logger.warn(
+                        "Failed to deserialize project with v2 format, falling back to v1 (will be automatically migrated to v2 on next save)",
+                        e
+                    )
+                    deserializeAndApply(Json.encodeToString(json), visionGraph)
+                }
+            } finally {
+                scheduleSettleAfterApply(visionGraph, gen, remainingFrames = 3)
+            }
+        }
+    }
+
+    private fun configureVisionGraph(visionGraph: VisionGraph, bridge: EOCVSimIpcEngineBridge) {
+        bridge.onSwitchProject = { json ->
+            applyProjectJson(visionGraph, json)
+        }
+
         visionGraph.onUpdate.once {
             if (queryProject) {
                 visionGraph.engineClient.sendMessage(GetCurrentProjectMessage().onResponseWith<JsonElementResponse> { response ->
-                    val json = response.value
-
-                    visionGraph.onUpdate.once {
-                        try {
-                            JsonCodec().decode(json, PaperVisionProject()).apply(visionGraph)
-                        } catch (e: Exception) {
-                            logger.warn(
-                                "Failed to deserialize project with v2 format, falling back to v1 (will be automatically migrated to v2 on next save)",
-                                e
-                            )
-                            deserializeAndApply(Json.encodeToString(json), visionGraph)
-                        }
-
-                        visionGraph.onUpdate.once {
-                            visionGraph.nodeEditor.onEditorChange {
-                                visionGraph.onUpdate.once {
-                                    val project = PaperVisionProject.from(visionGraph)
-                                    visionGraph.engineClient.sendMessage(
-                                        EditorChangeMessage(
-                                            JsonCodec().encodeToJsonElement(project)
-                                        )
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    applyProjectJson(visionGraph, response.value)
                 })
+            }
+
+            visionGraph.nodeEditor.onEditorChange {
+                if (suppressChangeEvents) return@onEditorChange
+                visionGraph.onUpdate.once {
+                    if (suppressChangeEvents) return@once
+                    val encoded = JsonCodec().encodeToJsonElement(PaperVisionProject.from(visionGraph))
+                    if (encoded == baselineJson) return@once
+                    visionGraph.engineClient.sendMessage(
+                        EditorChangeMessage(encoded)
+                    )
+                }
             }
         }
 
@@ -124,10 +160,10 @@ class VisionGraphIpcMain : Callable<Int?> {
             visionGraph.nodeEditor.streamWindowGroup.add(inputSourceWindow)
 
             visionGraph.nodeEditor.options[FontAwesomeIcons.Save] = Option("mis_saveproject") {
+                val encoded = JsonCodec().encodeToJsonElement(PaperVisionProject.from(visionGraph))
                 visionGraph.engineClient.sendMessage(
-                    SaveCurrentProjectMessage(
-                        JsonCodec().encodeToJsonElement(PaperVisionProject.from(visionGraph))
-                    ).onResponseWith<OkResponse> {
+                    SaveCurrentProjectMessage(encoded).onResponseWith<OkResponse> {
+                        baselineJson = encoded
                         visionGraph.onUpdate.once {
                             TooltipPopup("mis_projectsaved", 4.0).enable()
                         }

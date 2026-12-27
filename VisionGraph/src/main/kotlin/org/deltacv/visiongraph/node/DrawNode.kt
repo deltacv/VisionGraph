@@ -127,7 +127,7 @@ abstract class DrawNode<S: CodeGenSession>(
     override fun encode(encoder: DataEncoder) {
         super.encode(encoder)
 
-        val pos = ImNodes.getNodeEditorSpacePos(id)
+        val pos = nextNodePosition ?: position
         encoder.float("x", pos.x)
         encoder.float("y", pos.y)
     }

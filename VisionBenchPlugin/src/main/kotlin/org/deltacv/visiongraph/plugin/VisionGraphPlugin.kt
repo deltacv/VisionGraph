@@ -22,12 +22,17 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import org.deltacv.eocvsim.plugin.EOCVSimPlugin
 import org.deltacv.eocvsim.plugin.api.EOCVSimApi
+import org.deltacv.eocvsim.plugin.api.ConfigFieldSchema
+import org.deltacv.eocvsim.plugin.api.ConfigFieldType
+import org.deltacv.eocvsim.plugin.api.ConfigPathPickerMode
+import org.deltacv.eocvsim.plugin.api.ConfigSectionSchema
 import org.deltacv.eocvsim.plugin.api.InputSourceApi
 import org.deltacv.eocvsim.plugin.api.TunableFieldApi
 import org.deltacv.eocvsim.plugin.api.WorkspaceActionDescriptor
 import org.deltacv.eocvsim.plugin.api.WorkspaceActionField
 import org.deltacv.eocvsim.plugin.api.WorkspaceActionResult
 import org.deltacv.eocvsim.plugin.api.WorkspaceConfigDraft
+import org.deltacv.eocvsim.plugin.api.WorkspaceFileEditorDescriptor
 import org.deltacv.eocvsim.plugin.api.WorkspaceTemplateDescriptor
 import org.deltacv.eocvsim.sandbox.nio.SandboxFileSystem
 import org.deltacv.eocvsim.virtualreflect.VirtualField
@@ -272,6 +277,46 @@ class VisionGraphPlugin : EOCVSimPlugin() {
     }.getOrNull()
 
     private fun registerWorkspaceExtensions() {
+        eocvSimApi.workspaceApi.registerConfigSchema(
+            ConfigSectionSchema(
+                title = "VisionGraph",
+                description = "Visual node-based OpenCV pipeline settings.",
+                pathFields = listOf(
+                    ConfigFieldSchema(
+                        key = "graphs",
+                        label = "Graphs Directory",
+                        description = "Relative directory where .paperproj graph files are stored.",
+                        type = ConfigFieldType.STRING,
+                        defaultValue = "visiongraph",
+                        pathPicker = ConfigPathPickerMode.DIR
+                    )
+                )
+            )
+        )
+
+        eocvSimApi.workspaceApi.registerFileEditor(
+            WorkspaceFileEditorDescriptor(
+                id = "visiongraph.paperproj",
+                label = "VisionGraph",
+                extensions = listOf("paperproj"),
+                onOpen = { relativePath ->
+                    visionGraphProjectManager.openGraphByRelativePath(relativePath)
+                },
+                onClose = { relativePath ->
+                    visionGraphProjectManager.closeWebEditorIfMatching(relativePath)
+                },
+                onSave = { relativePath ->
+                    visionGraphProjectManager.saveCurrentWebEditor(relativePath)
+                },
+                onDiscard = { relativePath ->
+                    visionGraphProjectManager.discardWebEditorChanges(relativePath)
+                },
+                isDirty = { relativePath ->
+                    visionGraphProjectManager.isWebEditorDirty(relativePath)
+                }
+            )
+        )
+
         eocvSimApi.workspaceApi.registerTemplate(object : WorkspaceTemplateDescriptor() {
             override val id = "visiongraph"
             override val name = "VisionGraph"

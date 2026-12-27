@@ -18,17 +18,23 @@
 
 package org.deltacv.visiongraph.plugin.engine.message.response
 
-import org.deltacv.visiongraph.engine.client.message.PaperVisionEngineMessage
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 import org.deltacv.visiongraph.engine.client.response.OkResponse
 import org.deltacv.visiongraph.engine.client.response.PaperVisionEngineMessageResponse
 import org.deltacv.visiongraph.plugin.engine.message.IpcInputSourceData
 import org.deltacv.visiongraph.serialization.PolymorphicSerializable
-import kotlinx.serialization.Serializable
 
 @Serializable
 @PolymorphicSerializable(PaperVisionEngineMessageResponse::class)
 class InputSourcesListResponse(
     val sources: Array<IpcInputSourceData>
+) : OkResponse()
+
+@Serializable
+@PolymorphicSerializable(PaperVisionEngineMessageResponse::class)
+class SwitchProjectResponse(
+    val json: JsonElement
 ) : OkResponse()
 
 

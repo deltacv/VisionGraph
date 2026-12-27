@@ -1,4 +1,5 @@
 name = "VisionGraph"
+namespace = "org.deltacv.visiongraph"
 author = "deltacv"
 author-email = "dev@deltacv.org"
 version = "{{version}}" # This will be replaced by Gradle using the artifact version

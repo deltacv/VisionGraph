@@ -49,9 +49,15 @@ object VisionGraphProcessRunner {
 
     private val pool = Executors.newFixedThreadPool(1)
 
+    @Volatile
     var isRunning = false
         private set
 
+    @Volatile
+    var lastExitCode = 0
+        private set
+
+    @Volatile
     private var currentJob: Future<*>? = null
 
     fun execPaperVision(classpath: String, remoteUi: Boolean = false) {
@@ -62,36 +68,45 @@ object VisionGraphProcessRunner {
         onPaperVisionStart.run()
 
         currentJob = pool.submit {
-            logger.info("Starting VisionGraph process...")
-            logger.info("Classpath: $classpath")
+            var exitCode = -1
+            try {
+                logger.info("Starting VisionGraph process...")
+                logger.info("Classpath: $classpath")
 
-            val programParams = buildList {
-                add("-q")
-                add("-i=${paperVisionEngine.server.port}")
-                if (remoteUi) add("--remoteui")
-            }
+                val programParams = buildList {
+                    add("-q")
+                    add("-i=${paperVisionEngine.server.port}")
+                    if (remoteUi) add("--remoteui")
+                }
 
-            val exitCode = if(!remoteUi && SysUtil.OS == SysUtil.OperatingSystem.MACOS) {
-                logger.info("Running on macOS, adding platform-specific flags")
+                exitCode = if(!remoteUi && SysUtil.OS == SysUtil.OperatingSystem.MACOS) {
+                    logger.info("Running on macOS, adding platform-specific flags")
 
-                val jvmArgs = listOf("-XstartOnFirstThread", "-Djava.awt.headless=true")
+                    val jvmArgs = listOf("-XstartOnFirstThread", "-Djava.awt.headless=true")
 
-                JavaProcess.execClasspath(
-                    VisionGraphIpcMain::class.java,
-                    SLF4JIOReceiver(logger),
-                    classpath,
-                    jvmArgs,
-                    programParams
-                )
-            } else {
-                val jvmArgs = if (remoteUi) listOf("-Djava.awt.headless=true") else listOf()
-                JavaProcess.execClasspath(
-                    VisionGraphIpcMain::class.java,
-                    SLF4JIOReceiver(logger),
-                    classpath,
-                    jvmArgs,
-                    programParams,
-                )
+                    JavaProcess.execClasspath(
+                        VisionGraphIpcMain::class.java,
+                        SLF4JIOReceiver(logger),
+                        classpath,
+                        jvmArgs,
+                        programParams
+                    )
+                } else {
+                    val jvmArgs = if (remoteUi) listOf("-Djava.awt.headless=true") else listOf()
+                    JavaProcess.execClasspath(
+                        VisionGraphIpcMain::class.java,
+                        SLF4JIOReceiver(logger),
+                        classpath,
+                        jvmArgs,
+                        programParams,
+                    )
+                }
+
+                lastExitCode = exitCode
+                logger.warn("VisionGraph process has exited with exit code $exitCode")
+            } finally {
+                isRunning = false
+                currentJob = null
             }
 
             onPaperVisionExit.run()
@@ -99,10 +114,6 @@ object VisionGraphProcessRunner {
             if(exitCode != 0) {
                 onPaperVisionExitError.run()
             }
-
-            logger.warn("VisionGraph process has exited with exit code $exitCode")
-
-            isRunning = false
         }
     }
 

@@ -30,6 +30,8 @@ import org.deltacv.visiongraph.remoteui.BinaryFrameHeader
 import org.deltacv.visiongraph.remoteui.REMOTE_UI_BYTE_TAG
 import org.deltacv.visiongraph.remoteui.RemoteUiEngineMessage
 import org.deltacv.visiongraph.remoteui.RemoteUiEventResponse
+import kotlinx.serialization.json.JsonElement
+import org.deltacv.visiongraph.plugin.engine.message.response.SwitchProjectResponse
 import org.deltacv.visiongraph.remoteui.RemoteUiMessage
 import org.deltacv.visiongraph.remoteui.RemoteUiTransport
 import org.deltacv.visiongraph.util.event.PaperEventHandler
@@ -69,6 +71,9 @@ class EOCVSimIpcEngineBridge(private val port: Int) : PaperVisionEngineBridge, R
     private var lastFrameSentAtMs = 0L
 
     var onUiInputWakeup: (() -> Unit)? = null
+
+    @Volatile
+    var onSwitchProject: ((JsonElement) -> Unit)? = null
 
     val remoteUiPrefixBytes: Int = ByteMessages.headerSize(REMOTE_UI_BYTE_TAG)
 
@@ -216,6 +221,10 @@ class EOCVSimIpcEngineBridge(private val port: Int) : PaperVisionEngineBridge, R
 
         override fun onMessage(message: String) {
             val response = ipcJson.decodeFromString(PaperVisionEngineMessageResponse.serializer(), message)
+            if (response is SwitchProjectResponse) {
+                bridge.onSwitchProject?.invoke(response.json)
+                return
+            }
             if (response is RemoteUiEventResponse) {
                 when (val uiMsg = response.message) {
                     is RemoteUiMessage.FrameAck -> {
