@@ -22,14 +22,14 @@ import org.deltacv.visiongraph.engine.bridge.PaperVisionEngineBridge
 import org.deltacv.visiongraph.engine.ByteMessageTag
 import org.deltacv.visiongraph.engine.ByteMessages
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.channels.BufferOverflow
 import org.deltacv.visiongraph.engine.client.message.PaperVisionEngineMessage
 import org.deltacv.visiongraph.engine.client.response.PaperVisionEngineMessageResponse
 import org.deltacv.visiongraph.util.event.PaperEventHandler
 import org.deltacv.visiongraph.util.loggerForThis
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+import kotlin.reflect.KClass
 
 class ClientByteMessageReceiver : ByteMessageReceiver()
 
@@ -49,7 +49,8 @@ class PaperVisionEngineClient(
     val onProcess = PaperEventHandler("PaperVisionEngineClient-OnProcess")
 
     private val messagesAwaitingResponse = mutableMapOf<Int, AwaitingMessageData>()
-    private val mapMutex = Mutex()
+    private val responseHandlers = mutableMapOf<KClass<out PaperVisionEngineMessageResponse>, (PaperVisionEngineMessageResponse) -> Unit>()
+    private val mapLock = ReentrantLock()
 
     private val bytesChannel = Channel<ByteArray>(capacity = 10, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
@@ -63,10 +64,31 @@ class PaperVisionEngineClient(
         bridge.terminate(this)
     }
 
+    @Suppress("UNCHECKED_CAST")
+    fun <T : PaperVisionEngineMessageResponse> setResponseHandlerOf(
+        type: KClass<T>,
+        handler: (T) -> Unit
+    ) {
+        responseHandlers[type] = handler as (PaperVisionEngineMessageResponse) -> Unit
+    }
+
+    inline fun <reified T : PaperVisionEngineMessageResponse> setResponseHandlerOf(
+        noinline handler: (T) -> Unit
+    ) {
+        setResponseHandlerOf(T::class, handler)
+    }
+
     fun acceptResponse(response: PaperVisionEngineMessageResponse) {
-        val data = runBlocking { mapMutex.withLock { messagesAwaitingResponse[response.id] } } ?: return
-        if (!data.message.persistent) {
-            runBlocking { mapMutex.withLock { messagesAwaitingResponse.remove(response.id) } }
+        val data = mapLock.withLock {
+            val entry = messagesAwaitingResponse[response.id]
+            if (entry != null && !entry.message.persistent) {
+                messagesAwaitingResponse.remove(response.id)
+            }
+            entry
+        }
+        if (data == null) {
+            responseHandlers[response::class]?.invoke(response)
+            return
         }
 
         data.message.acceptResponse(response)
@@ -76,8 +98,12 @@ class PaperVisionEngineClient(
         bytesChannel.trySend(bytes)
     }
 
-    fun sendMessage(message: PaperVisionEngineMessage) {
-        runBlocking { mapMutex.withLock { messagesAwaitingResponse[message.id] = AwaitingMessageData(message, System.currentTimeMillis()) } }
+    fun sendMessage(message: PaperVisionEngineMessage, awaitResponse: Boolean = true) {
+        if (awaitResponse) {
+            mapLock.withLock {
+                messagesAwaitingResponse[message.id] = AwaitingMessageData(message, System.currentTimeMillis())
+            }
+        }
         bridge.sendMessage(this, message)
     }
 
@@ -85,8 +111,8 @@ class PaperVisionEngineClient(
         val now = System.currentTimeMillis()
         val droppedOrphans = mutableListOf<Int>()
 
-        // Snapshot under the lock so JPEG-worker mutations don't race with our iteration.
-        val activeTrackingState = runBlocking { mapMutex.withLock { messagesAwaitingResponse.toMap() } }
+        // Snapshot under the lock so worker mutations don't race with our iteration.
+        val activeTrackingState = mapLock.withLock { messagesAwaitingResponse.toMap() }
 
         for ((id, data) in activeTrackingState) {
             val timeMillis = now - data.timestamp
@@ -99,10 +125,8 @@ class PaperVisionEngineClient(
         }
 
         if (droppedOrphans.isNotEmpty()) {
-            runBlocking {
-                mapMutex.withLock {
-                    droppedOrphans.forEach { messagesAwaitingResponse.remove(it) }
-                }
+            mapLock.withLock {
+                droppedOrphans.forEach { messagesAwaitingResponse.remove(it) }
             }
         }
 

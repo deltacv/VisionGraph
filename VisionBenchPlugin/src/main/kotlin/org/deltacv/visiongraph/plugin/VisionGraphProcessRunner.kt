@@ -24,6 +24,7 @@ import com.github.serivesmejia.eocvsim.util.SysUtil
 import com.github.serivesmejia.eocvsim.util.event.EventHandler
 import org.deltacv.common.util.loggerForThis
 import org.deltacv.visiongraph.plugin.engine.EOCVSimIpcEngine
+import org.deltacv.visiongraph.remoteui.RemoteUiHost
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
@@ -41,6 +42,11 @@ object VisionGraphProcessRunner {
     val logger by loggerForThis()
 
     val paperVisionEngine = EOCVSimIpcEngine()
+    val remoteUiHost = RemoteUiHost(paperVisionEngine).also { host ->
+        paperVisionEngine.onClientConnected {
+            host.notifyClientConnected()
+        }
+    }
 
     val onPaperVisionStart = EventHandler("VisionGraphProcessRunner-OnPaperVisionStart")
 

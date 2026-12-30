@@ -58,6 +58,7 @@ object BrowserKeys : PlatformKeys {
         "Escape" to Escape,
         "Space" to Spacebar,
         "Delete" to Delete,
+        "Backspace" to Delete,
         "ShiftLeft" to LeftShift,
         "ShiftRight" to RightShift,
         "ControlLeft" to LeftControl,

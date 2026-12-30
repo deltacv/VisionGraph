@@ -35,6 +35,7 @@ class BrowserWindow(
         fun sendClipboardSet(text: String)
         fun sendSaveFile(requestId: String, defaultName: String, filters: List<PlatformFileFilter>, content: ByteArray)
         fun sendOpenFileRequest(requestId: String, filters: List<PlatformFileFilter>)
+        fun sendCloseRequest() {}
     }
 
     var transport: Transport? = null
@@ -88,6 +89,7 @@ class BrowserWindow(
         val allowClose = closeListener?.invoke() ?: true
         if (allowClose) {
             shouldClose = true
+            transport?.sendCloseRequest()
         }
     }
 

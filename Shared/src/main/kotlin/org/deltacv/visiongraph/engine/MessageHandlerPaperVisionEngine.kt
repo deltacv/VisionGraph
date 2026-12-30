@@ -22,6 +22,7 @@ import org.deltacv.visiongraph.engine.client.response.ErrorResponse
 import org.deltacv.visiongraph.engine.client.message.PaperVisionEngineMessage
 import org.deltacv.visiongraph.engine.client.response.PaperVisionEngineMessageResponse
 import org.deltacv.visiongraph.util.loggerForThis
+import java.nio.ByteBuffer
 import kotlin.reflect.KClass
 import kotlin.reflect.full.isSubclassOf
 
@@ -30,6 +31,7 @@ abstract class MessageHandlerPaperVisionEngine : PaperVisionEngine {
     private val logger by loggerForThis()
 
     private val messageHandlers = mutableMapOf<KClass<out PaperVisionEngineMessage>, MessageHandlerCtx<*>.() -> Unit>()
+    private val bytesHandlers = mutableMapOf<ByteMessageTag, (id: Int, payload: ByteBuffer) -> Unit>()
 
     override fun acceptMessage(message: PaperVisionEngineMessage) {
         try {
@@ -51,6 +53,25 @@ abstract class MessageHandlerPaperVisionEngine : PaperVisionEngine {
 
     inline fun <reified T : PaperVisionEngineMessage> setMessageHandlerOf(noinline handler: MessageHandlerCtx<T>.() -> Unit) {
         setMessageHandlerOf(T::class, handler)
+    }
+
+    fun setBytesHandlerOf(tag: ByteMessageTag, handler: (id: Int, payload: ByteBuffer) -> Unit) {
+        bytesHandlers[tag] = handler
+    }
+
+    fun acceptBytes(message: ByteBuffer) {
+        val bytes = ByteArray(message.remaining())
+        message.slice().get(bytes)
+        if (bytes.size < 12) return
+
+        val tag = ByteMessageTag(ByteMessages.tagFromBytes(bytes))
+        val handler = bytesHandlers[tag] ?: return
+
+        val offset = ByteMessages.messageOffsetFromBytes(bytes)
+        val length = ByteMessages.messageLengthFromBytes(bytes)
+        if (offset < 0 || length < 0 || offset + length > bytes.size) return
+
+        handler(ByteMessages.idFromBytes(bytes), ByteBuffer.wrap(bytes, offset, length))
     }
 
 }

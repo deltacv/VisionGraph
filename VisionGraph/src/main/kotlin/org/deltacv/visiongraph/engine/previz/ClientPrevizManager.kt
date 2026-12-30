@@ -40,10 +40,7 @@ class ClientPrevizManager(
     val client: PaperVisionEngineClient,
 ) {
 
-    val offlineImages = arrayOf(
-        "/img/TechnicalDifficulties.png",
-        "/img/PleaseHangOn.png"
-    )
+    val offlineImages = emptyArray<String>()
 
     var previzName: String? = null
         private set

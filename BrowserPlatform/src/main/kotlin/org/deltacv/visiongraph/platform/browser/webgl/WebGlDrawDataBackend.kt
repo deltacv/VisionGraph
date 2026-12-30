@@ -19,11 +19,11 @@
 package org.deltacv.visiongraph.platform.browser.webgl
 
 import imgui.ImGui
-import imgui.type.ImInt
 import org.deltacv.visiongraph.VisionGraph
 import org.deltacv.visiongraph.platform.PlatformTextureFactory
 import org.deltacv.visiongraph.platform.browser.net.BrowserWebSocketServer
 import org.deltacv.visiongraph.platform.browser.render.BrowserRenderBackend
+import org.deltacv.visiongraph.platform.browser.render.buildAndRegisterImGuiFontAtlas
 import org.deltacv.visiongraph.remoteui.DrawDataSerializer
 import org.deltacv.visiongraph.remoteui.TexturePacketStore
 import org.deltacv.visiongraph.util.ElapsedTime
@@ -44,7 +44,11 @@ class WebGlDrawDataBackend(
     private val logger by loggerForThis()
 
     override val modeName: String = "webgl"
-    private val webGlTextureFactory = WebGlTextureFactory(wsServer)
+    private val textureStore = TexturePacketStore(
+        prefixBytes = 0,
+        sendPacket = { wsServer.sendBinaryPacket(it) }
+    )
+    private val webGlTextureFactory = RemoteTextureFactory(textureStore)
     override val textureFactory: PlatformTextureFactory = webGlTextureFactory
 
     private val serializer = DrawDataSerializer()
@@ -54,14 +58,8 @@ class WebGlDrawDataBackend(
     }
 
     override fun initAfterVisionGraph(visionGraph: VisionGraph) {
-        val w = ImInt()
-        val h = ImInt()
-        val fonts = ImGui.getIO().fonts
-        val pixels = fonts.getTexDataAsRGBA32(w, h)
-        fonts.setTexID(TexturePacketStore.FONT_ATLAS_TEXTURE_ID)
-        webGlTextureFactory.registerFontAtlas(w.get(), h.get(), pixels)
-        fonts.clearTexData()
-        logger.info("Built ImGui font atlas ({}x{}) for WebGL streaming", w.get(), h.get())
+        val (w, h) = buildAndRegisterImGuiFontAtlas(textureStore)
+        logger.info("Built ImGui font atlas ({}x{}) for WebGL streaming", w, h)
     }
 
     override fun beginImGuiFrame() {

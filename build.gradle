@@ -19,6 +19,7 @@ buildscript {
         slf4j_version = "2.0.16"
         log4j_version = "2.24.1"
         logback_classic_version = "1.5.13"
+        kotest_version = "5.7.2"
 
         Penv = findProperty('env')
         if(Penv != null && (Penv != 'dev' && Penv != 'release')) {

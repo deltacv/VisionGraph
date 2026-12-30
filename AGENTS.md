@@ -65,4 +65,34 @@ For complete, architectural deep dives into every subsystem, consult the compreh
 2. **Engine Decoupling**: Preserve the pure engine abstraction in `Shared` (`PaperVisionEngine`, `PaperVisionEngineBridge`). Do not introduce EOCV-Sim / VisionBench dependencies into `Shared` or `VisionGraph`; simulator-specific code belongs strictly inside `VisionBenchPlugin`.
 3. **Thread Safety**: OpenGL and GLFW contexts belong strictly to the main render thread. Off-thread tasks must upload textures through `TextureProcessorQueue` or dispatch via `onUpdate.once { ... }`.
 4. **Code Generation DSL**: When modifying or adding graph nodes, declare generators using the `polyglot { generatorFor(...) { current { ... } } }` DSL and store intermediate outputs in a `CodeGenSession`.
+5. **Keep Transports Pure (No Feature or UI Logic in IPC/Network Layers)**:
+   - Low-level transports (`PaperVisionEngine`, `PaperVisionEngineBridge`, WebSocket servers/clients) must only move messages and byte envelopes—never import, inspect, or switch on feature/UI payloads (`RemoteUiFrontend`, `BinaryFrameHeader`, feature-specific responses) or expose ad-hoc feature callbacks (`onSwitchProject`, `onStopPreviz`).
+   - **Bad**: Inspecting `bytes[offset]` or `if (response is SomeFeatureResponse)` inside `WsServer` / `WsClient`.
+   - **Good**: Register typed handlers from a higher layer via `setMessageHandlerOf<T>`, `setBytesHandlerOf(tag)`, or `PaperVisionEngineClient.setResponseHandlerOf<T>` (e.g., `RemoteUiHost`, `RemoteUiClientTransport`).
+6. **Always Use Existing Framing & Dispatch Protocols (No Hand-Rolled Headers)**:
+   - When a wire protocol already exists (`ByteMessages`, `ByteMessageTag`, `MessageHandlerPaperVisionEngine`), extend and route through it instead of manually packing tag lengths/offsets with `putIntBE` / `System.arraycopy` or bypassing `PaperVisionEngineClient.sendMessage(..., awaitResponse = false)`.
+   - **Bad**:
+     ```kotlin
+     BinaryFrameHeader.putIntBE(dst, 0, tagBytes.size)
+     System.arraycopy(tagBytes, 0, dst, 4, tagBytes.size)
+     ```
+   - **Good**:
+     ```kotlin
+     ByteMessages.writeHeader(REMOTE_UI_BYTE_TAG, 0, payloadSize, ByteBuffer.wrap(dst))
+     ```
+7. **Reuse Before Implementing (No Copy-Paste Platform Hosts)**:
+   - Before writing a new window wrapper, key map, texture factory, input injector, or render-pacing loop, check `Shared`, `LwjglCore`, and `BrowserPlatform`. If an existing implementation is coupled to a specific server/transport, decouple it with a small interface or lambdas and share it—never duplicate 100+ lines of platform glue inside `VisionBenchPlugin`.
+   - **Example**: `HeadlessRemoteUiApp` must reuse `BrowserWindow`, `BrowserKeys`, `BrowserInputInjector`, `RemoteTextureFactory`, `RemoteUiFramePacer`, `buildAndRegisterImGuiFontAtlas`, and `buildSaveFileMessage` from `:BrowserPlatform`.
+8. **Respect Abstraction Boundaries (Avoid Leaky Shortcuts)**:
+   - Don't bypass `PaperVisionEngineBridge` / `PaperVisionEngineClient` by adding direct methods onto concrete transport classes (`EOCVSimIpcEngine`, `EOCVSimIpcEngineBridge`) just to save one step. If a capability is genuinely transport-level (e.g., sending raw `ByteBuffer`s or one-way messages), model it cleanly on the interface (`PaperVisionEngineBridge` / `PaperVisionEngineClient`).
+9. **No Monolithic God Classes (Split by Responsibility)**:
+   - Keep classes focused and bounded—never pile UI panels, texture stores, renderers, byte pools, key maps, web-proxy session state, and desktop launchers into a single 800–1,400 line file.
+   - Extract cohesive collaborators with clear boundaries (e.g., `SkiaTextureStore`, `SkiaDrawDataRenderer`, `AwtKeyMapper` out of `SkikoDrawDataPanel`; `WebEditorSessionController`, `DesktopEditorLauncher` out of `VisionGraphProjectManager`).
+10. **Inject Dependencies Instead of Reaching Into Global Singletons**:
+    - Pass collaborators (`RemoteUiHost`, `PaperVisionEngine`, etc.) via constructors instead of reaching into global `object` singletons (`VisionGraphProcessRunner.remoteUiHost`) from worker or streamer classes (`EOCVSimEngineImageStreamer`).
+11. **No `runBlocking` on Hot Paths & No `Thread.sleep` Polling Loops**:
+    - Never use `runBlocking { mutex.withLock { ... } }` on synchronous WebSocket, render, or EDT threads—use `ReentrantLock.withLock` or concurrent collections instead.
+    - Never busy-wait with `while (...) Thread.sleep(...)` for process/lifecycle state; await completion via `CountDownLatch`, `CompletableFuture`, or existing event hooks (`onPaperVisionExit.once { ... }`).
+12. **Repository Language (English Only)**:
+    - Write all repository files—including source code, comments, docstrings, documentation, and `AGENTS.md`—strictly in English, even when the conversation with the user is in another language.
 

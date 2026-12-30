@@ -49,6 +49,10 @@ tasks.register('generatePluginToml') {
 }
 
 configurations {
+    runtimeClasspath {
+        // VisionBench host provides log4j-slf4j2-impl; exclude logback-classic to avoid duplicate SLF4J providers
+        exclude group: 'ch.qos.logback', module: 'logback-classic'
+    }
     signingTool {
         canBeConsumed = false
         canBeResolved = true
@@ -142,8 +146,6 @@ dependencies {
     implementation "org.jetbrains.kotlin:kotlin-reflect:$kotlin_version"
     implementation "org.jetbrains.kotlinx:kotlinx-serialization-json:$kotlinx_serialization_version"
     implementation "com.google.code.gson:gson:$gson_version" // TODO: we'll get rid of it soon enough
-
-    implementation "ch.qos.logback:logback-classic:$logback_classic_version"
 
     compileOnly("org.deltacv.visionbench:common:$eocvsim_version") { transitive = false }
     signingTool("org.deltacv.visionbench:common:$eocvsim_version")

@@ -28,14 +28,9 @@ import org.lwjgl.stb.STBImage.*
 import org.lwjgl.system.MemoryStack
 import java.nio.ByteBuffer
 
-class WebGlTextureFactory(
-    wsServer: BrowserWebSocketServer
+open class RemoteTextureFactory(
+    private val store: TexturePacketStore
 ) : PlatformTextureFactory {
-
-    private val store = TexturePacketStore(
-        prefixBytes = 0,
-        sendPacket = { wsServer.sendBinaryPacket(it) }
-    )
 
     fun registerFontAtlas(width: Int, height: Int, rgbaPixels: ByteBuffer) =
         store.registerFontAtlas(width, height, rgbaPixels)
@@ -44,14 +39,14 @@ class WebGlTextureFactory(
 
     override fun create(width: Int, height: Int, bytes: ByteArray, colorSpace: ColorSpace): PlatformTexture {
         val id = store.allocateTextureId()
-        val tex = WebGlTexture(id, width, height)
+        val tex = RemoteTexture(id, width, height)
         tex.set(bytes, colorSpace)
         return tex
     }
 
     override fun create(width: Int, height: Int, bytes: ByteBuffer, colorSpace: ColorSpace): PlatformTexture {
         val id = store.allocateTextureId()
-        val tex = WebGlTexture(id, width, height)
+        val tex = RemoteTexture(id, width, height)
         tex.set(bytes, colorSpace)
         return tex
     }
@@ -83,12 +78,12 @@ class WebGlTextureFactory(
         }
 
         val id = store.allocateTextureId()
-        val tex = WebGlTexture(id, w, h)
+        val tex = RemoteTexture(id, w, h)
         tex.setJpeg(bytes)
         return tex
     }
 
-    inner class WebGlTexture(
+    inner class RemoteTexture(
         override val textureId: Long,
         override val width: Int,
         override val height: Int
@@ -139,3 +134,12 @@ class WebGlTextureFactory(
         }
     }
 }
+
+class WebGlTextureFactory(
+    wsServer: BrowserWebSocketServer
+) : RemoteTextureFactory(
+    TexturePacketStore(
+        prefixBytes = 0,
+        sendPacket = { wsServer.sendBinaryPacket(it) }
+    )
+)

@@ -34,7 +34,23 @@ class ImageDisplay(
     private val hoverTimer = ElapsedTime()
 
     override fun draw() {
-        clientPrevizStream.textureOf(id)?.drawFit(clientPrevizStream.width, clientPrevizStream.height)
+        val texture = clientPrevizStream.textureOf(id)
+        if (texture != null) {
+            texture.drawFit(clientPrevizStream.width, clientPrevizStream.height)
+        } else {
+            val w = clientPrevizStream.width.toFloat()
+            val h = clientPrevizStream.height.toFloat()
+            val min = ImGui.getCursorScreenPos()
+            ImGui.dummy(w, h)
+            ImGui.getWindowDrawList().addRectFilled(
+                min.x,
+                min.y,
+                min.x + w,
+                min.y + h,
+                ImGui.getColorU32(0.08f, 0.08f, 0.09f, 1f),
+                4f
+            )
+        }
 
         if(ImGui.isItemHovered()) {
             if(hoverTimer.seconds >= 0.5) {

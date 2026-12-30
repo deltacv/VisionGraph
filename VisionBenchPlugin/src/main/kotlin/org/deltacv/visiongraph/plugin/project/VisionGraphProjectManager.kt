@@ -25,7 +25,7 @@ import org.deltacv.common.util.loggerForThis
 import org.deltacv.visiongraph.plugin.VisionGraphIpcMain
 import org.deltacv.eocvsim.plugin.api.EOCVSimApi
 import org.deltacv.eocvsim.plugin.api.PipelineManagerApi
-import org.deltacv.eocvsim.plugin.api.PluginProxyTarget
+import org.deltacv.eocvsim.plugin.api.RecoveryEntry
 import org.deltacv.eocvsim.plugin.api.WorkspaceActionResult
 import org.deltacv.eocvsim.plugin.api.WorkspaceCloseGuard
 import org.deltacv.eocvsim.sandbox.nio.SandboxFileSystem
@@ -42,16 +42,8 @@ import org.deltacv.visiongraph.plugin.engine.message.DiscardCurrentRecoveryMessa
 import org.deltacv.visiongraph.plugin.engine.message.EditorChangeMessage
 import org.deltacv.visiongraph.plugin.engine.message.GetCurrentProjectMessage
 import org.deltacv.visiongraph.plugin.engine.message.SaveCurrentProjectMessage
-import org.deltacv.visiongraph.plugin.engine.message.response.SwitchProjectResponse
 import org.deltacv.visiongraph.plugin.gui.eocvsim.dialog.VisionGraphDialogFactory
-import org.deltacv.visiongraph.plugin.remoteui.browser.BrowserUiFrontend
-import org.deltacv.visiongraph.plugin.remoteui.skiko.SkikoDrawDataPanel
-import org.deltacv.visiongraph.remoteui.RemoteUiEventResponse
-import org.deltacv.visiongraph.remoteui.RemoteUiMessage
 import org.deltacv.visiongraph.plugin.previz.SinglePipelineCompiler
-import org.deltacv.visiongraph.plugin.project.recovery.RecoveredProject
-import org.deltacv.visiongraph.plugin.project.recovery.RecoveryDaemonProcessManager
-import org.deltacv.visiongraph.plugin.project.recovery.RecoveryData
 import org.deltacv.visiongraph.util.event.PaperEventHandler
 import org.deltacv.visiongraph.util.hashCodeString
 import org.deltacv.visiongraph.util.toValidIdentifier
@@ -80,11 +72,6 @@ class VisionGraphProjectManager(
     val plugin: VisionGraphPlugin,
     val eocvSim: EOCVSimApi,
 ) {
-
-    companion object {
-        val recoveryFolder get() =
-            File(defaultPaperVisionFolderPath + File.separator + "papervision_recovery").apply { mkdir() }
-    }
 
     val projectFs: SandboxFileSystem
         get() = eocvSim.workspaceApi.projectFileSystem
@@ -141,72 +128,27 @@ class VisionGraphProjectManager(
         tree
     )
 
-    val recoveryDaemonProcessManager = RecoveryDaemonProcessManager(classpath).apply {
-        start()
-    }
-
     val logger by loggerForThis()
 
-    val recoveredProjects
-        get() = mutableListOf<RecoveredProject>().apply {
-            if (recoveryFolder.exists()) {
-                for (file in recoveryFolder.listFiles() ?: arrayOf()) {
-                    if (file.extension == "recoverypaperproj") {
-                        val recoveredProject = try {
-                            Json.decodeFromString<RecoveredProject>(file.readText())
-                        } catch (e: Exception) {
-                            logger.warn("Failed to read recovery file, deleting", e)
-                            file.delete()
-                            continue
-                        }
-
-                        val (scope, rawPath) = parseScopedProjectPath(recoveredProject.originalProjectPath)
-                        if (scope != null && scope != eocvSim.workspaceApi.projectName) {
-                            continue
-                        }
-
-                        val projectPath = projectFs.getPath(rawPath)
-
-                        if (projectFs.exists(projectPath)) {
-                            val project = try {
-                                Json.decodeFromString<VisionGraphProject>(projectFs.readText(projectPath))
-                            } catch (e: Exception) {
-                                logger.warn("Failed to read project file for phased recovery, deleting", e)
-                                file.delete()
-                                continue
-                            }
-
-                            logger.info("Found recovered project ${recoveredProject.originalProjectPath} from ${recoveredProject.date} compared to ${project.timestamp}")
-
-                            if (recoveredProject.date > project.timestamp) {
-                                add(recoveredProject)
-                                logger.info("Asking for recovered project ${recoveredProject.originalProjectPath} from ${recoveredProject.date}")
-                            } else {
-                                file.delete()
-                            }
-                        } else {
-                            file.delete()
-                            logger.info("Discarded phased recovery file for ${recoveredProject.originalProjectPath}")
-                        }
-                    }
-                }
-            }
-        }.toList()
-
     val onRefresh = PaperEventHandler("VisionGraphProjectManager-onRefresh")
+
+    private val prettyProjectJson = Json { prettyPrint = true }
+
+    internal val isProjectOpen = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private val webEditorController = WebEditorSessionController(this, eocvSim, classpath)
+    private val desktopLauncher = DesktopEditorLauncher(eocvSim, classpath, isProjectOpen)
 
     fun init() {
         engine.setMessageHandlerOf<DiscardCurrentRecoveryMessage> {
             discardCurrentRecovery()
-            latestUnsavedJson = null
-            setCurrentDirty(false)
+            webEditorController.clearDirtyAndUnsaved()
             respond(OkResponse())
         }
 
         engine.setMessageHandlerOf<SaveCurrentProjectMessage> {
             saveCurrentProject(message.json)
-            latestUnsavedJson = null
-            setCurrentDirty(false)
+            webEditorController.clearDirtyAndUnsaved()
             respond(OkResponse())
         }
 
@@ -216,9 +158,8 @@ class VisionGraphProjectManager(
 
         engine.setMessageHandlerOf<EditorChangeMessage> {
             if (currentProject != null) {
-                latestUnsavedJson = message.json
                 sendRecoveryProject(currentProject!!, message.json)
-                setCurrentDirty(true)
+                webEditorController.onEditorChange(message.json)
             }
         }
 
@@ -245,8 +186,12 @@ class VisionGraphProjectManager(
         eocvSim.workspaceApi.onWorkspaceChangeHook {
             closeCurrentProject()
             refresh()
-            plugin.checkRecoveryOnMainLoop()
         }
+
+        eocvSim.recoveryApi.registerHandler(
+            onRecover = { entry -> recoverFromEntry(entry) },
+            onDiscard = { entry -> logger.info("Discarded recovery snapshot for ${entry.originalPath}") }
+        )
 
         // React to external file additions/renames/deletions on disk (git pull, explorer, etc.)
         eocvSim.workspaceApi.onWorkspaceFilesChangeHook {
@@ -527,7 +472,7 @@ class VisionGraphProjectManager(
 
         projectFs.writeText(
             projectFile,
-            Json.encodeToString(
+            prettyProjectJson.encodeToString(
                 VisionGraphProject(
                     Instant.now().toEpochMilli(),
                     effectivePath,
@@ -600,46 +545,48 @@ class VisionGraphProjectManager(
 
     var uiMode: UiMode = UiMode.SKIKO
 
-    private val isProjectOpen = java.util.concurrent.atomic.AtomicBoolean(false)
-
-    @Volatile
-    private var activeWebProxyBasePath: String? = null
-
-    @Volatile
-    private var activeWebProxyDir: String? = null
-
-    @Volatile
-    private var currentProjectDirty: Boolean = false
-
-    @Volatile
-    private var latestUnsavedJson: JsonElement? = null
-
-    @Volatile
-    private var intentionalWebStop: Boolean = false
-
-    @Volatile
-    private var lastCrashRestartAtMs: Long = 0L
-
-    @Volatile
-    private var consecutiveCrashRestarts: Int = 0
-
-    private val webEditorLock = Any()
-
-    private fun setCurrentDirty(dirty: Boolean) {
-        currentProjectDirty = dirty
-        val rel = currentProject?.let { findProjectPath(it) }?.toString()?.replace('\\', '/')?.trimStart('/') ?: return
-        eocvSim.workspaceApi.notifyFileEditorDirtyChanged(rel, dirty)
+    internal fun setActiveProjectState(project: VisionGraphProjectTree.TreeNode.Project, decoded: VisionGraphProject) {
+        currentPaperVisionProject = decoded
+        currentProject = project
     }
 
-    fun isWebEditorDirty(relativePath: String): Boolean {
-        val normalized = relativePath.replace('\\', '/').trimStart('/')
-        val currentRel = currentProject?.let { findProjectPath(it) }?.toString()?.replace('\\', '/')?.trimStart('/')
-        return currentRel == normalized && currentProjectDirty
+    internal fun setActiveProjectNode(project: VisionGraphProjectTree.TreeNode.Project) {
+        currentProject = project
     }
+
+    internal fun updateActiveProjectJson(project: VisionGraphProjectTree.TreeNode.Project, json: JsonElement) {
+        currentPaperVisionProject = paperVisionProjectFrom(project, json)
+    }
+
+    internal fun clearActiveProject() {
+        currentProject = null
+    }
+
+    internal fun findProjectByRelativePath(normalizedRelPath: String): VisionGraphProjectTree.TreeNode.Project? {
+        var targetNode = projects.firstOrNull {
+            findProjectPath(it)?.toString()?.replace('\\', '/')?.trimStart('/') == normalizedRelPath
+        }
+        if (targetNode == null) {
+            refresh()
+            targetNode = projects.firstOrNull {
+                findProjectPath(it)?.toString()?.replace('\\', '/')?.trimStart('/') == normalizedRelPath
+            }
+        }
+        return targetNode
+    }
+
+    fun isWebEditorDirty(relativePath: String): Boolean =
+        webEditorController.isDirty(relativePath)
 
     fun openProject(project: VisionGraphProjectTree.TreeNode.Project) {
         if (eocvSim.runtimeMode == EOCVSimApi.RuntimeMode.HEADLESS) {
             logger.warn("VisionGraph visual editor is not available in headless CLI mode.")
+            return
+        }
+
+        if (eocvSim.runtimeMode == EOCVSimApi.RuntimeMode.SERVER) {
+            val rel = findProjectPath(project)?.toString()?.replace('\\', '/')?.trimStart('/') ?: "${project.name}.paperproj"
+            webEditorController.openByRelativePath(rel)
             return
         }
 
@@ -654,20 +601,10 @@ class VisionGraphProjectManager(
             currentPaperVisionProject = Json.decodeFromString<VisionGraphProject>(readProjectFile(project))
             currentProject = project
 
-            when (eocvSim.runtimeMode) {
-                EOCVSimApi.RuntimeMode.DESKTOP -> {
-                    when (uiMode) {
-                        UiMode.SKIKO -> openWithSkiko(project)
-                        UiMode.BROWSER -> openWithBrowser(project)
-                        UiMode.LWJGL -> openWithLwjgl()
-                    }
-                }
-                EOCVSimApi.RuntimeMode.SERVER -> {
-                    openWithServerWebProxy(project)
-                }
-                EOCVSimApi.RuntimeMode.HEADLESS -> {
-                    isProjectOpen.set(false)
-                }
+            when (uiMode) {
+                UiMode.SKIKO -> desktopLauncher.openWithSkiko(project)
+                UiMode.BROWSER -> desktopLauncher.openWithBrowser()
+                UiMode.LWJGL -> desktopLauncher.openWithLwjgl()
             }
         } catch (t: Throwable) {
             isProjectOpen.set(false)
@@ -697,303 +634,17 @@ class VisionGraphProjectManager(
         }
     }
 
-    fun openGraphByRelativePath(relativePath: String): WorkspaceActionResult {
-        if (eocvSim.runtimeMode != EOCVSimApi.RuntimeMode.SERVER) {
-            return WorkspaceActionResult(
-                success = false,
-                message = "Inline web editor is only available in server mode."
-            )
-        }
-        val normalized = relativePath.replace('\\', '/').trimStart('/')
+    fun openGraphByRelativePath(relativePath: String): WorkspaceActionResult =
+        webEditorController.openByRelativePath(relativePath)
 
-        synchronized(webEditorLock) {
-            val currentRel = currentProject?.let { findProjectPath(it) }?.toString()?.replace('\\', '/')?.trimStart('/')
-            val existingDir = activeWebProxyDir
-            if (isProjectOpen.get() && VisionGraphProcessRunner.isRunning && currentRel == normalized && existingDir != null) {
-                return WorkspaceActionResult(success = true, openUrl = existingDir, refreshWorkspace = false)
-            }
+    fun saveCurrentWebEditor(relativePath: String): WorkspaceActionResult =
+        webEditorController.saveCurrent(relativePath)
 
-            var targetNode = projects.firstOrNull {
-                findProjectPath(it)?.toString()?.replace('\\', '/')?.trimStart('/') == normalized
-            }
-            if (targetNode == null) {
-                refresh()
-                targetNode = projects.firstOrNull {
-                    findProjectPath(it)?.toString()?.replace('\\', '/')?.trimStart('/') == normalized
-                }
-            }
-            if (targetNode == null) {
-                return WorkspaceActionResult(
-                    success = false,
-                    message = "VisionGraph file not found in project: $normalized"
-                )
-            }
+    fun discardWebEditorChanges(relativePath: String) =
+        webEditorController.discardChanges(relativePath)
 
-            // Daemon already running: hot-swap the active project in-place instead of restarting the JVM
-            if (isProjectOpen.get() && VisionGraphProcessRunner.isRunning && existingDir != null) {
-                return try {
-                    val decoded = Json.decodeFromString<VisionGraphProject>(readProjectFile(targetNode))
-                    currentPaperVisionProject = decoded
-                    currentProject = targetNode
-                    latestUnsavedJson = null
-                    setCurrentDirty(false)
-                    VisionGraphProcessRunner.paperVisionEngine.sendResponse(SwitchProjectResponse(decoded.data))
-                    WorkspaceActionResult(
-                        success = true,
-                        openUrl = existingDir,
-                        refreshWorkspace = false
-                    )
-                } catch (t: Throwable) {
-                    logger.error("Failed to switch VisionGraph daemon project to $normalized", t)
-                    WorkspaceActionResult(
-                        success = false,
-                        message = "Failed to switch VisionGraph project: ${t.message ?: t.javaClass.simpleName}"
-                    )
-                }
-            }
-
-            if (isProjectOpen.get() || VisionGraphProcessRunner.isRunning) {
-                closeWebEditorLocked()
-            }
-
-            if (!isProjectOpen.compareAndSet(false, true)) {
-                return WorkspaceActionResult(
-                    success = false,
-                    message = "VisionGraph editor is busy."
-                )
-            }
-
-            return try {
-                currentPaperVisionProject = Json.decodeFromString<VisionGraphProject>(readProjectFile(targetNode))
-                currentProject = targetNode
-                openWithServerWebProxy(targetNode)
-                WorkspaceActionResult(
-                    success = true,
-                    openUrl = activeWebProxyDir ?: activeWebProxyBasePath,
-                    refreshWorkspace = false
-                )
-            } catch (t: Throwable) {
-                isProjectOpen.set(false)
-                currentProject = null
-                logger.error("Failed to open VisionGraph inline editor for $normalized", t)
-                WorkspaceActionResult(
-                    success = false,
-                    message = "Failed to open VisionGraph editor: ${t.message ?: t.javaClass.simpleName}"
-                )
-            }
-        }
-    }
-
-    fun saveCurrentWebEditor(relativePath: String): WorkspaceActionResult {
-        val normalized = relativePath.replace('\\', '/').trimStart('/')
-        synchronized(webEditorLock) {
-            val currentRel = currentProject?.let { findProjectPath(it) }?.toString()?.replace('\\', '/')?.trimStart('/')
-            if (currentRel != normalized || !VisionGraphProcessRunner.isRunning) {
-                return WorkspaceActionResult(success = false, message = "VisionGraph editor is not active for $normalized")
-            }
-            val unsaved = latestUnsavedJson
-            if (unsaved != null) {
-                saveCurrentProject(unsaved)
-                discardCurrentRecovery()
-                latestUnsavedJson = null
-            }
-            setCurrentDirty(false)
-            return WorkspaceActionResult(success = true, message = "Saved $normalized")
-        }
-    }
-
-    fun discardWebEditorChanges(relativePath: String) {
-        val normalized = relativePath.replace('\\', '/').trimStart('/')
-        synchronized(webEditorLock) {
-            val currentRel = currentProject?.let { findProjectPath(it) }?.toString()?.replace('\\', '/')?.trimStart('/')
-            if (currentRel == normalized) {
-                discardCurrentRecovery()
-                latestUnsavedJson = null
-                setCurrentDirty(false)
-            }
-        }
-    }
-
-    fun closeWebEditorIfMatching(relativePath: String) {
-        val normalized = relativePath.replace('\\', '/').trimStart('/')
-        synchronized(webEditorLock) {
-            val currentRel = currentProject?.let { findProjectPath(it) }?.toString()?.replace('\\', '/')?.trimStart('/')
-            if (currentRel == normalized) {
-                // Keep daemon warm for instant subsequent opens; just clear active project/dirty state
-                latestUnsavedJson = null
-                setCurrentDirty(false)
-                currentProject = null
-            }
-        }
-    }
-
-    private fun closeWebEditorLocked() {
-        intentionalWebStop = true
-        runCatching { VisionGraphProcessRunner.stopPaperVision() }
-        val deadline = System.currentTimeMillis() + 3000L
-        while ((VisionGraphProcessRunner.isRunning || isProjectOpen.get()) && System.currentTimeMillis() < deadline) {
-            Thread.sleep(40)
-        }
-        isProjectOpen.set(false)
-        activeWebProxyBasePath = null
-        activeWebProxyDir = null
-        currentProjectDirty = false
-        latestUnsavedJson = null
-        currentProject = null
-    }
-
-    private fun attachWebExitHandler(
-        proxyHandle: org.deltacv.eocvsim.plugin.api.PluginProxyHandle,
-        browserFrontend: BrowserUiFrontend
-    ) {
-        val engine = VisionGraphProcessRunner.paperVisionEngine
-        VisionGraphProcessRunner.onPaperVisionExit.once {
-            synchronized(webEditorLock) {
-                val exitCode = VisionGraphProcessRunner.lastExitCode
-                val activeNode = currentProject
-                if (!intentionalWebStop && activeNode != null && exitCode != 0) {
-                    val now = System.currentTimeMillis()
-                    if (now - lastCrashRestartAtMs > 15_000L) {
-                        consecutiveCrashRestarts = 0
-                    }
-                    if (consecutiveCrashRestarts < 3) {
-                        consecutiveCrashRestarts++
-                        lastCrashRestartAtMs = now
-                        latestUnsavedJson?.let { unsaved ->
-                            currentPaperVisionProject = paperVisionProjectFrom(activeNode, unsaved)
-                        }
-                        logger.warn(
-                            "VisionGraph daemon exited unexpectedly (code={}), restarting in-place (attempt {}/3)",
-                            exitCode,
-                            consecutiveCrashRestarts
-                        )
-                        attachWebExitHandler(proxyHandle, browserFrontend)
-                        VisionGraphProcessRunner.execPaperVision(classpath, remoteUi = true, hosted = true)
-                        return@synchronized
-                    }
-                    logger.error("VisionGraph daemon crashed repeatedly; stopping auto-restart")
-                }
-
-                isProjectOpen.set(false)
-                activeWebProxyBasePath = null
-                activeWebProxyDir = null
-                latestUnsavedJson = null
-                setCurrentDirty(false)
-                engine.attachFrontend(null)
-                runCatching { proxyHandle.close() }
-                browserFrontend.stop()
-            }
-        }
-    }
-
-    private fun openWithServerWebProxy(project: VisionGraphProjectTree.TreeNode.Project): String {
-        val engine = VisionGraphProcessRunner.paperVisionEngine
-        val browserFrontend = BrowserUiFrontend(hostedMode = true)
-        val proxyHandle = eocvSim.webProxyApi.registerProxy(
-            PluginProxyTarget(
-                id = "editor",
-                httpHandler = browserFrontend.createHttpHandler(),
-                wsHandler = browserFrontend.createWsHandler()
-            )
-        )
-        intentionalWebStop = false
-        consecutiveCrashRestarts = 0
-        activeWebProxyDir = proxyHandle.basePath
-        activeWebProxyBasePath = "${proxyHandle.basePath}index.html"
-        engine.attachFrontend(browserFrontend)
-
-        attachWebExitHandler(proxyHandle, browserFrontend)
-
-        VisionGraphProcessRunner.execPaperVision(classpath, remoteUi = true, hosted = true)
-        return activeWebProxyBasePath ?: proxyHandle.basePath
-    }
-
-    private fun openWithSkiko(project: VisionGraphProjectTree.TreeNode.Project) {
-        val engine = VisionGraphProcessRunner.paperVisionEngine
-
-        SwingUtilities.invokeLater {
-            val eocvFrame = eocvSim.visualizerApi.frame
-            eocvFrame?.isVisible = false
-
-            lateinit var editorFrame: javax.swing.JFrame
-            val skikoPanel = SkikoDrawDataPanel(
-                onTitleChanged = { title -> editorFrame.title = title },
-                onCloseRequested = { editorFrame.dispose() }
-            )
-
-            val windowIcon = runCatching {
-                VisionGraphProjectManager::class.java.getResourceAsStream("/ico/ico_ezv.png")?.use {
-                    javax.imageio.ImageIO.read(it)
-                }
-            }.getOrNull()
-
-            editorFrame = javax.swing.JFrame("VisionGraph - ${project.name}").apply {
-                defaultCloseOperation = javax.swing.WindowConstants.DO_NOTHING_ON_CLOSE
-                if (windowIcon != null) iconImage = windowIcon
-                background = java.awt.Color(0x14, 0x14, 0x17)
-                rootPane.border = null
-                setSize(1280, 720)
-                setLocationRelativeTo(eocvFrame)
-                contentPane = skikoPanel
-                addWindowListener(object : java.awt.event.WindowAdapter() {
-                    override fun windowClosing(e: java.awt.event.WindowEvent?) {
-                        engine.sendResponse(RemoteUiEventResponse(RemoteUiMessage.CloseRequest))
-                    }
-                })
-                isVisible = true
-            }
-
-            engine.attachFrontend(skikoPanel)
-
-            VisionGraphProcessRunner.onPaperVisionExit.once {
-                isProjectOpen.set(false)
-                engine.attachFrontend(null)
-                SwingUtilities.invokeLater {
-                    skikoPanel.dispose()
-                    editorFrame.dispose()
-                    eocvFrame?.isVisible = true
-                }
-            }
-
-            VisionGraphProcessRunner.execPaperVision(classpath, remoteUi = true)
-        }
-    }
-
-    private fun openWithBrowser(project: VisionGraphProjectTree.TreeNode.Project) {
-        val engine = VisionGraphProcessRunner.paperVisionEngine
-        val browserFrontend = BrowserUiFrontend().apply { start() }
-        engine.attachFrontend(browserFrontend)
-
-        SwingUtilities.invokeLater {
-            eocvSim.visualizerApi.frame?.isVisible = false
-        }
-
-        VisionGraphProcessRunner.onPaperVisionExit.once {
-            isProjectOpen.set(false)
-            engine.attachFrontend(null)
-            browserFrontend.stop()
-            SwingUtilities.invokeLater {
-                eocvSim.visualizerApi.frame?.isVisible = true
-            }
-        }
-
-        VisionGraphProcessRunner.execPaperVision(classpath, remoteUi = true)
-    }
-
-    private fun openWithLwjgl() {
-        SwingUtilities.invokeLater {
-            eocvSim.visualizerApi.frame?.isVisible = false
-        }
-
-        VisionGraphProcessRunner.onPaperVisionExit.once {
-            isProjectOpen.set(false)
-            SwingUtilities.invokeLater {
-                eocvSim.visualizerApi.frame?.isVisible = true
-            }
-        }
-
-        VisionGraphProcessRunner.execPaperVision(classpath, remoteUi = false)
-    }
+    fun closeWebEditorIfMatching(relativePath: String) =
+        webEditorController.closeIfMatching(relativePath)
 
     fun saveCurrentProject(json: JsonElement) {
         val project = currentProject ?: return
@@ -1003,7 +654,7 @@ class VisionGraphProjectManager(
 
         projectFs.writeText(
             path,
-            Json.encodeToString(paperVisionProjectFrom(project, json)),
+            prettyProjectJson.encodeToString(paperVisionProjectFrom(project, json)),
             createParents = true
         )
         syncGraphsToPipelineManager()
@@ -1089,51 +740,47 @@ class VisionGraphProjectManager(
         tree: JsonElement
     ) {
         val rawPath = findProjectPath(projectNode)?.toString() ?: return
-        val scopedPath = scopedProjectPath(rawPath)
-        val hex = scopedPath.hashCodeString
+        val project = paperVisionProjectFrom(projectNode, tree)
+        val payload = Json.encodeToString(project)
 
-        recoveryDaemonProcessManager.sendRecoveryData(
-            RecoveryData(
-                recoveryFolder.path,
-                "${hex}.recoverypaperproj",
-                RecoveredProject(
-                    scopedPath,
-                    System.currentTimeMillis(),
-                    hex,
-                    paperVisionProjectFrom(projectNode, tree)
-                )
-            )
+        eocvSim.recoveryApi.recordSnapshot(
+            originalPath = rawPath,
+            label = projectNode.name,
+            contentHash = payload.hashCodeString,
+            payload = payload
         )
     }
 
     fun discardCurrentRecovery() {
         val current = currentProject ?: return
         val rawPath = findProjectPath(current)?.toString() ?: return
-        val scopedPath = scopedProjectPath(rawPath)
 
-        logger.info("Discarding recovery for $scopedPath")
-
-        val recoveryFile = recoveryFolder.resolve("${scopedPath.hashCodeString}.recoverypaperproj")
-        recoveryFile.delete()
+        logger.info("Discarding recovery for $rawPath")
+        eocvSim.recoveryApi.clearSnapshot(rawPath)
     }
 
-    fun recoverProject(recoveredProject: RecoveredProject) {
-        val (_, rawPath) = parseScopedProjectPath(recoveredProject.originalProjectPath)
-        val projectPath = projectFs.getPath(rawPath)
+    private fun recoverFromEntry(entry: RecoveryEntry): Boolean {
+        val project = runCatching {
+            Json.decodeFromString<VisionGraphProject>(entry.payload)
+        }.onFailure {
+            logger.warn("Failed to decode recovered VisionGraphProject for ${entry.originalPath}", it)
+        }.getOrNull() ?: return false
 
+        val projectPath = projectFs.getPath(entry.originalPath)
         if (projectFs.exists(projectPath)) {
             projectFs.delete(projectPath)
         }
 
         newProject(
-            recoveredProject.project.path,
-            recoveredProject.project.name,
-            jsonElement = recoveredProject.project.data,
+            project.path,
+            project.name,
+            jsonElement = project.data,
             appendExtension = false,
             overwrite = true
         )
-
-        logger.info("Recovered project ${recoveredProject.originalProjectPath} from ${recoveredProject.date}")
+        refresh()
+        logger.info("Recovered project ${entry.originalPath} from ${entry.timestamp}")
+        return true
     }
 
     private fun cacheBasePathFor(project: VisionGraphProjectTree.TreeNode.Project?): Pair<Path, String> {
@@ -1238,21 +885,21 @@ class VisionGraphProjectManager(
                 public $className(Telemetry telemetry) {
                     this.telemetry = telemetry;
                     paint.setColor(Color.WHITE);
-                    paint.setTextSize(28f);
+                    paint.setTextSize(20f);
                     paint.setAntiAlias(true);
                 }
 
                 @Override
                 public Mat processFrame(Mat input) {
                     telemetry.addLine("VisionGraph: $className");
-                    telemetry.addLine("Double-click or press 'Edit Graph' to edit in VisionGraph.");
+                    telemetry.addLine("Press 'Edit Graph' to edit.");
                     telemetry.update();
                     return input;
                 }
 
                 @Override
                 public void onDrawFrame(Canvas canvas, int onscreenWidth, int onscreenHeight, float scaleBmpPxToCanvasPx, float scaleCanvasDensity, Object userContext) {
-                    canvas.drawText("Double-click or press 'Edit Graph' to edit $className in VisionGraph", 16f, 40f, paint);
+                    canvas.drawText("Press 'Edit Graph' to edit", 12f, 28f, paint);
                 }
             }
         """.trimIndent()
@@ -1381,6 +1028,7 @@ class VisionGraphProjectManager(
                     clazz,
                     PipelineManagerApi.PipelineActionDescriptor(
                         label = "Edit Graph",
+                        apiIcon = org.deltacv.eocvsim.plugin.api.ApiIcon.EDIT,
                         tooltip = "Open ${graphNode.name} in the VisionGraph node editor",
                         onSubmit = { _ -> openGraphAction(graphNode) }
                     )
@@ -1423,23 +1071,6 @@ class VisionGraphProjectManager(
 
     fun closeCurrentProject() {
         currentProject = null
-    }
-
-    fun deleteAllRecoveredProjects() {
-        for (file in recoveryFolder.listFiles() ?: arrayOf()) {
-            if (file.extension == "recoverypaperproj") {
-                val recoveredProject = try {
-                    Json.decodeFromString<RecoveredProject>(file.readText())
-                } catch (_: Exception) {
-                    file.delete()
-                    continue
-                }
-                val (scope, _) = parseScopedProjectPath(recoveredProject.originalProjectPath)
-                if (scope == null || scope == eocvSim.workspaceApi.projectName) {
-                    file.delete()
-                }
-            }
-        }
     }
 
 }

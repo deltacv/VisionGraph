@@ -37,5 +37,11 @@ class SwitchProjectResponse(
     val json: JsonElement
 ) : OkResponse()
 
+@Serializable
+@PolymorphicSerializable(PaperVisionEngineMessageResponse::class)
+class StopPrevizResponse(
+    val sessionName: String
+) : OkResponse()
+
 
 

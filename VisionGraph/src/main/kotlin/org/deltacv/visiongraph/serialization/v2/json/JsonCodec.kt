@@ -12,7 +12,7 @@ class JsonCodec(
 
     private val json = Json { prettyPrint = this@JsonCodec.prettyPrint }
 
-    override fun encode(root: DataCodec) = Json.encodeToString(encodeToJsonElement(root))
+    override fun encode(root: DataCodec) = json.encodeToString(encodeToJsonElement(root))
 
     fun encodeToJsonElement(root: DataCodec): JsonElement {
         val writer = JsonDataEncoder()

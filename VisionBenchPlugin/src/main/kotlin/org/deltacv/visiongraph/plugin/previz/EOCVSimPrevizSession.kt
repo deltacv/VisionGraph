@@ -24,6 +24,8 @@ import org.deltacv.eocvsim.stream.ImageStreamer
 import org.deltacv.eocvsim.virtualreflect.VirtualReflectContext
 import org.deltacv.eocvsim.virtualreflect.jvm.JvmVirtualReflection
 import org.deltacv.visiongraph.plugin.VisionGraphProcessRunner
+import org.deltacv.visiongraph.plugin.engine.EOCVSimIpcEngine
+import org.deltacv.visiongraph.plugin.engine.message.response.StopPrevizResponse
 import org.deltacv.visiongraph.plugin.project.VisionGraphProjectManager
 import org.deltacv.visiongraph.util.loggerForThis
 import org.openftc.easyopencv.OpenCvPipeline
@@ -179,6 +181,14 @@ class EOCVSimPrevizSession(
 
         controlHandle?.release()
         controlHandle = null
+
+        if (projectManager.plugin.currentPrevizSession === this) {
+            projectManager.plugin.currentPrevizSession = null
+        }
+
+        val engine = VisionGraphProcessRunner.paperVisionEngine
+        VisionGraphProcessRunner.remoteUiHost.clearPrevizTextureBindings(sessionName)
+        runCatching { engine.sendResponse(StopPrevizResponse(sessionName)) }
 
         if (streamer is EOCVSimEngineImageStreamer) {
             streamer.stop()

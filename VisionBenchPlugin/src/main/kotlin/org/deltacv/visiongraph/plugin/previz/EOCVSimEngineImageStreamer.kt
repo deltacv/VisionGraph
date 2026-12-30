@@ -32,7 +32,7 @@ import org.deltacv.mackjpeg.MackJPEG
 import org.deltacv.mackjpeg.PixelFormat
 import org.deltacv.mackjpeg.exception.JPEGException
 import org.deltacv.visiongraph.engine.ByteMessages
-import org.deltacv.visiongraph.plugin.engine.EOCVSimIpcEngine
+import org.deltacv.visiongraph.remoteui.RemoteUiHost
 import org.libjpegturbo.turbojpeg.TJ
 import org.opencv.core.*
 import org.opencv.imgcodecs.Imgcodecs
@@ -46,7 +46,8 @@ class EOCVSimEngineImageStreamer(
     val previzNameProvider: () -> String,
     val resolution: Size,
     val ipcEngine: PaperVisionEngine,
-    var streamQualityFormula: (Int) -> Int = { 50 }
+    var streamQualityFormula: (Int) -> Int = { 50 },
+    val remoteUiHost: RemoteUiHost? = null
 ) : ImageStreamer {
 
     companion object {
@@ -143,9 +144,8 @@ class EOCVSimEngineImageStreamer(
                 val width = targetImage.cols()
                 val height = targetImage.rows()
 
-                val engine = ipcEngine as? EOCVSimIpcEngine
-                val frontend = engine?.remoteUiFrontend
-                val boundTextureId = engine?.resolvePrevizTextureId(previzNameProvider(), id)
+                val frontend = remoteUiHost?.frontend
+                val boundTextureId = remoteUiHost?.resolvePrevizTextureId(previzNameProvider(), id)
                 if (frontend != null && boundTextureId != null && frontend.prefersRawPrevizPixels) {
                     frontend.updatePrevizRaw(boundTextureId, width, height, imageBuffer)
                     return

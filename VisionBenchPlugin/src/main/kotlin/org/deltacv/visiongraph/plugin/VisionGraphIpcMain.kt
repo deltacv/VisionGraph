@@ -49,10 +49,12 @@ import org.deltacv.visiongraph.plugin.engine.message.DiscardCurrentRecoveryMessa
 import org.deltacv.visiongraph.plugin.engine.message.EditorChangeMessage
 import org.deltacv.visiongraph.plugin.engine.message.GetCurrentProjectMessage
 import org.deltacv.visiongraph.plugin.engine.message.SaveCurrentProjectMessage
+import org.deltacv.visiongraph.plugin.engine.message.response.StopPrevizResponse
+import org.deltacv.visiongraph.plugin.engine.message.response.SwitchProjectResponse
 import org.deltacv.visiongraph.plugin.gui.imgui.CloseConfirmWindow
 import org.deltacv.visiongraph.plugin.gui.imgui.InputSourceWindow
+import org.deltacv.visiongraph.platform.browser.BrowserKeys
 import org.deltacv.visiongraph.plugin.remoteui.HeadlessRemoteUiApp
-import org.deltacv.visiongraph.plugin.remoteui.RemoteUiKeys
 import org.deltacv.visiongraph.serialization.v1.PaperVisionSerializer.deserializeAndApply
 import org.deltacv.visiongraph.serialization.v2.PaperVisionProject
 import org.deltacv.visiongraph.serialization.v2.json.JsonCodec
@@ -92,6 +94,8 @@ class VisionGraphIpcMain : Callable<Int?> {
     @Volatile
     private var baselineJson: JsonElement? = null
 
+    private var onProjectSwitchedWakeup: (() -> Unit)? = null
+
     private val logger by loggerForThis()
 
     override fun call(): Int {
@@ -106,6 +110,7 @@ class VisionGraphIpcMain : Callable<Int?> {
         if (remoteUi) {
             val headlessApp = HeadlessRemoteUiApp(bridge, false)
             visionGraph = headlessApp.visionGraph
+            onProjectSwitchedWakeup = { headlessApp.requestFrameNow() }
             configureVisionGraph(visionGraph, bridge)
             headlessApp.run()
         } else {
@@ -149,13 +154,24 @@ class VisionGraphIpcMain : Callable<Int?> {
                 }
             } finally {
                 scheduleSettleAfterApply(visionGraph, gen, remainingFrames = 3)
+                onProjectSwitchedWakeup?.invoke()
             }
         }
     }
 
     private fun configureVisionGraph(visionGraph: VisionGraph, bridge: EOCVSimIpcEngineBridge) {
-        bridge.onSwitchProject = { json ->
-            applyProjectJson(visionGraph, json)
+        visionGraph.onInit.once {
+            visionGraph.engineClient.setResponseHandlerOf<SwitchProjectResponse> { response ->
+                applyProjectJson(visionGraph, response.json)
+                onProjectSwitchedWakeup?.invoke()
+            }
+            visionGraph.engineClient.setResponseHandlerOf<StopPrevizResponse> { response ->
+                visionGraph.onUpdate.once {
+                    if (visionGraph.previzManager.previzRunning && visionGraph.previzManager.previzName == response.sessionName) {
+                        visionGraph.previzManager.stopPreviz()
+                    }
+                }
+            }
         }
 
         visionGraph.onUpdate.once {
@@ -291,7 +307,7 @@ class VisionGraphIpcMain : Callable<Int?> {
                 platformSetup("Headless-CodeGen") {
                     window = HeadlessCodeGenWindow()
                     textureFactory = HeadlessCodeGenTextureFactory()
-                    keys = RemoteUiKeys
+                    keys = BrowserKeys
                     showWelcomeWindow = false
                     engineBridge = NoOpPaperVisionEngineBridge
                 }
@@ -310,24 +326,36 @@ class VisionGraphIpcMain : Callable<Int?> {
                 try {
                     val jsonText = File(task.inputJsonPath).readText()
                     val json = Json.parseToJsonElement(jsonText)
-                    try {
-                        JsonCodec().decode(json, PaperVisionProject()).apply(vg)
-                    } catch (_: Exception) {
-                        deserializeAndApply(jsonText, vg)
+                    vg.onUpdate.once {
+                        try {
+                            JsonCodec().decode(json, PaperVisionProject()).apply(vg)
+                        } catch (v2Ex: Exception) {
+                            logger.debug("v2 decode failed for ${task.className}, falling back to v1", v2Ex)
+                            deserializeAndApply(jsonText, vg)
+                        }
                     }
 
-                    repeat(2) {
+                    repeat(3) {
                         ImGui.newFrame()
                         io.setDeltaTime(1f / 60f)
                         vg.process()
                         ImGui.render()
                     }
 
-                    val code = vg.codeGenManager.build(task.className, JavaLanguage, isForPreviz = false)
-                    if (code != null) {
+                    var code: String? = null
+                    vg.onUpdate.once {
+                        code = vg.codeGenManager.build(task.className, JavaLanguage, isForPreviz = false)
+                    }
+                    ImGui.newFrame()
+                    io.setDeltaTime(1f / 60f)
+                    vg.process()
+                    ImGui.render()
+
+                    val builtCode = code
+                    if (builtCode != null) {
                         val outFile = File(task.outputJavaPath)
                         outFile.parentFile?.mkdirs()
-                        outFile.writeText(code)
+                        outFile.writeText(builtCode)
                     }
                 } catch (e: Exception) {
                     logger.warn("Headless codegen failed for ${task.className}", e)

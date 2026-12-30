@@ -22,9 +22,13 @@ import org.deltacv.visiongraph.engine.client.PaperVisionEngineClient
 import org.deltacv.visiongraph.engine.client.message.PaperVisionEngineMessage
 import org.deltacv.visiongraph.engine.client.response.PaperVisionEngineMessageResponse
 import org.deltacv.visiongraph.util.event.PaperEventHandler
+import java.nio.ByteBuffer
 
 interface PaperVisionEngineBridge {
     val isConnected: Boolean
+
+    val canSendBytes: Boolean
+        get() = isConnected
 
     val onClientProcess: PaperEventHandler
 
@@ -32,6 +36,7 @@ interface PaperVisionEngineBridge {
     fun terminate(client: PaperVisionEngineClient)
 
     fun broadcastBytes(bytes: ByteArray)
+    fun sendBytes(bytes: ByteBuffer) {}
 
     fun sendMessage(client: PaperVisionEngineClient, message: PaperVisionEngineMessage)
     fun acceptResponse(response: PaperVisionEngineMessageResponse)

@@ -33,11 +33,29 @@ import kotlin.math.roundToInt
 class BrowserInputInjector(
     private val window: BrowserWindow,
     private val keyManager: KeyManager,
-    private val wsServer: BrowserWebSocketServer,
+    private val pollMessage: () -> RemoteUiMessage?,
+    private val sendControl: (RemoteUiMessage) -> Unit,
     private val maxDpr: Float = 2.0f,
     private val onClientHello: (RemoteUiMessage.Hello) -> Unit = {},
-    private val onResizeFramebuffer: (pixelWidth: Int, pixelHeight: Int, cssWidth: Int, cssHeight: Int, dpr: Float) -> Unit
+    private val onCloseRequest: () -> Unit = { window.close() },
+    private val onResizeFramebuffer: (pixelWidth: Int, pixelHeight: Int, cssWidth: Int, cssHeight: Int, dpr: Float) -> Unit = { _, _, _, _, _ -> }
 ) {
+    constructor(
+        window: BrowserWindow,
+        keyManager: KeyManager,
+        wsServer: BrowserWebSocketServer,
+        maxDpr: Float = 2.0f,
+        onClientHello: (RemoteUiMessage.Hello) -> Unit = {},
+        onResizeFramebuffer: (pixelWidth: Int, pixelHeight: Int, cssWidth: Int, cssHeight: Int, dpr: Float) -> Unit = { _, _, _, _, _ -> }
+    ) : this(
+        window = window,
+        keyManager = keyManager,
+        pollMessage = { wsServer.incomingMessages.poll() },
+        sendControl = { wsServer.sendJson(it) },
+        maxDpr = maxDpr,
+        onClientHello = onClientHello,
+        onResizeFramebuffer = onResizeFramebuffer
+    )
     private val activePlatformKeys = mutableSetOf<Int>()
     private val activeImGuiKeys = mutableSetOf<Int>()
     private val activeMouseButtons = mutableSetOf<Int>()
@@ -60,7 +78,7 @@ class BrowserInputInjector(
         }
 
         while (true) {
-            val msg = wsServer.incomingMessages.poll() ?: break
+            val msg = pollMessage() ?: break
             if (msg is RemoteUiMessage.MouseMove) {
                 pendingMouseMove = msg
                 continue
@@ -71,7 +89,7 @@ class BrowserInputInjector(
                 is RemoteUiMessage.Hello -> {
                     applyResize(msg.width, msg.height, msg.dpr)
                     lastCursorShape = ""
-                    wsServer.sendTitle(window.title)
+                    sendControl(RemoteUiMessage.WindowTitle(window.title))
                     onClientHello(msg)
                     hadInteractionThisFrame = true
                 }
@@ -116,6 +134,9 @@ class BrowserInputInjector(
                     } else null
                     window.completeOpenFile(msg.requestId, msg.fileName, bytes)
                 }
+                is RemoteUiMessage.CloseRequest -> {
+                    onCloseRequest()
+                }
                 else -> {}
             }
         }
@@ -137,7 +158,7 @@ class BrowserInputInjector(
         }
         if (shape != lastCursorShape) {
             lastCursorShape = shape
-            wsServer.sendJson(RemoteUiMessage.Cursor(shape))
+            sendControl(RemoteUiMessage.Cursor(shape))
         }
     }
 

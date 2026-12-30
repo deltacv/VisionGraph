@@ -20,6 +20,7 @@ package org.deltacv.visiongraph.platform.browser.net
 
 import org.deltacv.visiongraph.platform.PlatformFileFilter
 import org.deltacv.visiongraph.platform.browser.BrowserWindow
+import org.deltacv.visiongraph.platform.browser.render.buildSaveFileMessage
 import org.deltacv.visiongraph.remoteui.BinaryFrameHeader
 import org.deltacv.visiongraph.remoteui.RemoteFileFilterDto
 import org.deltacv.visiongraph.remoteui.RemoteUiMessage
@@ -230,26 +231,7 @@ class BrowserWebSocketServer(
         content: ByteArray
     ) {
         val dtoFilters = filters.map { RemoteFileFilterDto(it.name, it.extensions) }
-        if (content.size <= 512 * 1024) {
-            sendJson(
-                RemoteUiMessage.SaveFile(
-                    requestId = requestId,
-                    defaultName = defaultName,
-                    filters = dtoFilters,
-                    dataBase64 = Base64.getEncoder().encodeToString(content)
-                )
-            )
-        } else {
-            val url = httpServer.registerDownload(defaultName, content)
-            sendJson(
-                RemoteUiMessage.SaveFile(
-                    requestId = requestId,
-                    defaultName = defaultName,
-                    filters = dtoFilters,
-                    downloadUrl = url
-                )
-            )
-        }
+        sendJson(buildSaveFileMessage(httpServer, requestId, defaultName, dtoFilters, content))
     }
 
     override fun sendOpenFileRequest(requestId: String, filters: List<PlatformFileFilter>) {

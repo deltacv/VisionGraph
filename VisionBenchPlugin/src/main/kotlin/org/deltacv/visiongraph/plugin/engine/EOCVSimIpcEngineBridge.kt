@@ -18,33 +18,21 @@
 
 package org.deltacv.visiongraph.plugin.engine
 
-import org.deltacv.visiongraph.util.loggerForThis
-import org.deltacv.visiongraph.engine.ByteMessages
 import org.deltacv.visiongraph.engine.bridge.PaperVisionEngineBridge
 import org.deltacv.visiongraph.engine.client.PaperVisionEngineClient
-import org.deltacv.visiongraph.engine.client.message.TunerChangeValueMessage
 import org.deltacv.visiongraph.engine.client.message.PaperVisionEngineMessage
+import org.deltacv.visiongraph.engine.client.message.TunerChangeValueMessage
 import org.deltacv.visiongraph.engine.client.response.PaperVisionEngineMessageResponse
 import org.deltacv.visiongraph.plugin.engine.message.EditorChangeMessage
-import org.deltacv.visiongraph.remoteui.BinaryFrameHeader
-import org.deltacv.visiongraph.remoteui.REMOTE_UI_BYTE_TAG
-import org.deltacv.visiongraph.remoteui.RemoteUiEngineMessage
-import org.deltacv.visiongraph.remoteui.RemoteUiEventResponse
-import kotlinx.serialization.json.JsonElement
-import org.deltacv.visiongraph.plugin.engine.message.response.SwitchProjectResponse
-import org.deltacv.visiongraph.remoteui.RemoteUiMessage
-import org.deltacv.visiongraph.remoteui.RemoteUiTransport
 import org.deltacv.visiongraph.util.event.PaperEventHandler
+import org.deltacv.visiongraph.util.loggerForThis
 import org.java_websocket.client.WebSocketClient
 import org.slf4j.LoggerFactory
 import java.net.URI
 import java.nio.ByteBuffer
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 
-class EOCVSimIpcEngineBridge(private val port: Int) : PaperVisionEngineBridge, RemoteUiTransport {
+class EOCVSimIpcEngineBridge(private val port: Int) : PaperVisionEngineBridge {
 
     companion object {
         var logHighFrequencyMessages = true
@@ -54,82 +42,26 @@ class EOCVSimIpcEngineBridge(private val port: Int) : PaperVisionEngineBridge, R
             TunerChangeValueMessage::class
         )
     }
-    
-    private val highFrequencyMessages = mutableMapOf<String, MutableList<Long>>()
 
+    private val highFrequencyMessages = mutableMapOf<String, MutableList<Long>>()
     private val clients = mutableListOf<PaperVisionEngineClient>()
 
     override val onClientProcess = PaperEventHandler("LocalPaperVisionEngineBridge-OnClientProcess")
 
     private var wsClient = WsClient(port, this)
 
-    private val incomingUiMessages = ConcurrentLinkedQueue<RemoteUiMessage>()
-    private val uiFrameIdCounter = AtomicLong(0)
-    private val inFlightFrames = AtomicInteger(0)
-
-    @Volatile
-    private var lastFrameSentAtMs = 0L
-
-    var onUiInputWakeup: (() -> Unit)? = null
-
-    @Volatile
-    var onSwitchProject: ((JsonElement) -> Unit)? = null
-
-    val remoteUiPrefixBytes: Int = ByteMessages.headerSize(REMOTE_UI_BYTE_TAG)
-
     val logger by loggerForThis()
 
     override val isConnected: Boolean
         get() = wsClient.isOpen
 
-    override val hasActiveClient: Boolean
-        get() = wsClient.isOpen
+    override val canSendBytes: Boolean
+        get() = wsClient.isOpen && !wsClient.hasBufferedData()
 
-    override val maxInFlightFrames: Int = 2
-
-    override fun canSendFrame(): Boolean {
-        if (!wsClient.isOpen || wsClient.hasBufferedData()) return false
-        val inFlight = inFlightFrames.get()
-        if (inFlight >= maxInFlightFrames) {
-            if (System.currentTimeMillis() - lastFrameSentAtMs > 500L) {
-                inFlightFrames.set(0)
-                return true
-            }
-            return false
-        }
-        return true
-    }
-
-    fun writeRemoteUiPrefix(dst: ByteArray, payloadSize: Int) {
-        val tagBytes = REMOTE_UI_BYTE_TAG.content
-        BinaryFrameHeader.putIntBE(dst, 0, tagBytes.size)
-        System.arraycopy(tagBytes, 0, dst, 4, tagBytes.size)
-        BinaryFrameHeader.putIntBE(dst, 4 + tagBytes.size, 0)
-        BinaryFrameHeader.putIntBE(dst, 8 + tagBytes.size, payloadSize)
-    }
-
-    override fun sendBinaryPacket(packet: ByteBuffer) {
+    override fun sendBytes(bytes: ByteBuffer) {
         if (!wsClient.isOpen) return
-        wsClient.send(packet)
+        wsClient.send(bytes)
     }
-
-    override fun sendDrawDataFrame(buffer: ByteArray, totalSize: Int, payloadSize: Int) {
-        if (!wsClient.isOpen) return
-        val frameId = uiFrameIdCounter.incrementAndGet()
-        BinaryFrameHeader.putLongBE(buffer, remoteUiPrefixBytes + 1, frameId)
-        writeRemoteUiPrefix(buffer, payloadSize)
-        inFlightFrames.incrementAndGet()
-        lastFrameSentAtMs = System.currentTimeMillis()
-        wsClient.send(ByteBuffer.wrap(buffer, 0, totalSize))
-    }
-
-    override fun sendControl(message: RemoteUiMessage) {
-        if (!wsClient.isOpen) return
-        val json = ipcJson.encodeToString(PaperVisionEngineMessage.serializer(), RemoteUiEngineMessage(message))
-        wsClient.send(json)
-    }
-
-    override fun pollControl(): RemoteUiMessage? = incomingUiMessages.poll()
 
     @Synchronized
     override fun connectClient(client: PaperVisionEngineClient) {
@@ -138,7 +70,7 @@ class EOCVSimIpcEngineBridge(private val port: Int) : PaperVisionEngineBridge, R
         ensureConnected()
 
         client.onProcess {
-            if(!clients.contains(client)) {
+            if (!clients.contains(client)) {
                 removeListener()
                 return@onProcess
             }
@@ -154,31 +86,28 @@ class EOCVSimIpcEngineBridge(private val port: Int) : PaperVisionEngineBridge, R
 
     @Synchronized
     override fun sendMessage(client: PaperVisionEngineClient, message: PaperVisionEngineMessage) {
-        if(!clients.contains(client)) {
+        if (!clients.contains(client)) {
             throw IllegalArgumentException("Client is not connected to this bridge")
         }
 
         ensureConnected()
 
         val messageJson = ipcJson.encodeToString(PaperVisionEngineMessage.serializer(), message)
-
         wsClient.send(messageJson)
 
-        if(logHighFrequencyMessages && message::class !in blacklistedSentTooOftenMessages) {
+        if (logHighFrequencyMessages && message::class !in blacklistedSentTooOftenMessages) {
             val messages = highFrequencyMessages.getOrPut(message::class.java.name) { mutableListOf() }
             messages.add(System.currentTimeMillis())
 
-            if(messages.size > 20) { // buffer size
+            if (messages.size > 20) {
                 messages.removeAt(0)
             }
 
-            // calculate avg time delta
             val avgDelta = messages.zipWithNext().map {
                 it.second - it.first
             }.average()
 
-            if(avgDelta < 100) {
-                // get calling class
+            if (avgDelta < 100) {
                 val callingClass = Thread.currentThread().stackTrace.getOrNull(2) ?: return
                 logger.warn("Sent too often: ${message::class.java.name} - avg $avgDelta. Last sent at ${callingClass.className} line ${callingClass.lineNumber}")
             }
@@ -186,20 +115,20 @@ class EOCVSimIpcEngineBridge(private val port: Int) : PaperVisionEngineBridge, R
     }
 
     private fun ensureConnected() {
-        if(!wsClient.isOpen) {
+        if (!wsClient.isOpen) {
             wsClient = WsClient(port, this)
             wsClient.connectBlocking(5, TimeUnit.SECONDS)
         }
     }
 
-    override fun broadcastBytes(bytes: ByteArray) { 
-        for(client in clients) {
+    override fun broadcastBytes(bytes: ByteArray) {
+        for (client in clients) {
             client.acceptBytes(bytes)
         }
     }
 
     override fun acceptResponse(response: PaperVisionEngineMessageResponse) {
-        for(client in clients) {
+        for (client in clients) {
             client.acceptResponse(response)
         }
     }
@@ -221,23 +150,6 @@ class EOCVSimIpcEngineBridge(private val port: Int) : PaperVisionEngineBridge, R
 
         override fun onMessage(message: String) {
             val response = ipcJson.decodeFromString(PaperVisionEngineMessageResponse.serializer(), message)
-            if (response is SwitchProjectResponse) {
-                bridge.onSwitchProject?.invoke(response.json)
-                return
-            }
-            if (response is RemoteUiEventResponse) {
-                when (val uiMsg = response.message) {
-                    is RemoteUiMessage.FrameAck -> {
-                        bridge.inFlightFrames.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
-                        bridge.onUiInputWakeup?.invoke()
-                    }
-                    else -> {
-                        bridge.incomingUiMessages.add(uiMsg)
-                        bridge.onUiInputWakeup?.invoke()
-                    }
-                }
-                return
-            }
             bridge.acceptResponse(response)
         }
 
@@ -250,6 +162,3 @@ class EOCVSimIpcEngineBridge(private val port: Int) : PaperVisionEngineBridge, R
         }
     }
 }
-
-
-

@@ -28,14 +28,12 @@ import org.deltacv.visiongraph.platform.browser.net.BrowserHttpServer
 import org.deltacv.visiongraph.platform.browser.net.BrowserWebSocketServer
 import org.deltacv.visiongraph.platform.browser.render.BrowserRenderBackend
 import org.deltacv.visiongraph.platform.browser.render.JpegStreamBackend
+import org.deltacv.visiongraph.platform.browser.render.RemoteUiFramePacer
 import org.deltacv.visiongraph.platform.browser.webgl.WebGlDrawDataBackend
 import org.deltacv.visiongraph.platform.platformSetup
 import org.deltacv.visiongraph.util.ElapsedTime
 import org.deltacv.visiongraph.util.loggerForThis
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.withLock
 
 class BrowserVisionGraphApp(
     private val host: String = "127.0.0.1",
@@ -66,18 +64,9 @@ class BrowserVisionGraphApp(
     private var imGuiContextCreated = false
     private var visionGraphInitialized = false
 
-    private val wakeupLock = ReentrantLock()
-    private val wakeupCondition = wakeupLock.newCondition()
+    private val framePacer = RemoteUiFramePacer()
 
-    @Volatile
-    private var wakeupSignaled = false
-
-    fun signalWakeup() {
-        wakeupLock.withLock {
-            wakeupSignaled = true
-            wakeupCondition.signalAll()
-        }
-    }
+    fun signalWakeup() = framePacer.signalWakeup()
 
     private fun createRenderBackend(): BrowserRenderBackend {
         return when (renderMode.lowercase()) {
@@ -227,24 +216,10 @@ class BrowserVisionGraphApp(
             val elapsedNs = System.nanoTime() - frameStartNs
             val remainingNs = frameDurationNs - elapsedNs
             if (remainingNs > 500_000L) {
-                waitForNextFrameOrInput(elapsedNs, remainingNs)
+                framePacer.waitForNextFrameOrInput(elapsedNs, remainingNs) {
+                    running.get() && !browserWindow.shouldClose
+                }
             }
-        }
-    }
-
-    private fun waitForNextFrameOrInput(elapsedNs: Long, remainingNs: Long) {
-        val minRemaining = (MIN_FRAME_INTERVAL_NS - elapsedNs).coerceAtLeast(0L)
-        if (minRemaining > 0L) {
-            Thread.sleep(minRemaining / 1_000_000L, (minRemaining % 1_000_000L).toInt())
-        }
-        val waitNs = remainingNs - minRemaining
-        if (waitNs <= 0L) return
-
-        wakeupLock.withLock {
-            if (!wakeupSignaled && running.get() && !browserWindow.shouldClose) {
-                wakeupCondition.await(waitNs, TimeUnit.NANOSECONDS)
-            }
-            wakeupSignaled = false
         }
     }
 

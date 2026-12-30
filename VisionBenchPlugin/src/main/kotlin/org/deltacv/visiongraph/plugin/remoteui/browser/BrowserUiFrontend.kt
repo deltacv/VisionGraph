@@ -25,6 +25,7 @@ import org.deltacv.eocvsim.plugin.api.PluginWsHandler
 import org.deltacv.eocvsim.plugin.api.PluginWsSession
 import org.deltacv.visiongraph.platform.browser.net.BrowserHttpServer
 import org.deltacv.visiongraph.platform.browser.net.BrowserWebSocketServer
+import org.deltacv.visiongraph.platform.browser.render.buildSaveFileMessage
 import org.deltacv.visiongraph.remoteui.RemoteUiFrontend
 import org.deltacv.visiongraph.remoteui.RemoteUiMessage
 import org.deltacv.visiongraph.remoteui.RemoteUiProtocolJson
@@ -270,12 +271,9 @@ class BrowserUiFrontend(
         when (message) {
             is RemoteUiMessage.SaveFile -> {
                 val bytes = message.dataBase64?.let { Base64.getDecoder().decode(it) } ?: ByteArray(0)
-                if (bytes.size <= 512 * 1024) {
-                    sendTextMessage(message)
-                } else {
-                    val url = httpServer.registerDownload(message.defaultName, bytes)
-                    sendTextMessage(message.copy(dataBase64 = null, downloadUrl = url))
-                }
+                sendTextMessage(
+                    buildSaveFileMessage(httpServer, message.requestId, message.defaultName, message.filters, bytes)
+                )
             }
             else -> sendTextMessage(message)
         }

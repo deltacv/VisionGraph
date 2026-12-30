@@ -22,6 +22,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import org.deltacv.eocvsim.plugin.EOCVSimPlugin
 import org.deltacv.eocvsim.plugin.api.EOCVSimApi
+import org.deltacv.eocvsim.plugin.api.ApiIcon
 import org.deltacv.eocvsim.plugin.api.ConfigFieldSchema
 import org.deltacv.eocvsim.plugin.api.ConfigFieldType
 import org.deltacv.eocvsim.plugin.api.ConfigPathPickerMode
@@ -30,6 +31,7 @@ import org.deltacv.eocvsim.plugin.api.InputSourceApi
 import org.deltacv.eocvsim.plugin.api.TunableFieldApi
 import org.deltacv.eocvsim.plugin.api.WorkspaceActionDescriptor
 import org.deltacv.eocvsim.plugin.api.WorkspaceActionField
+import org.deltacv.eocvsim.plugin.api.WorkspaceActionOption
 import org.deltacv.eocvsim.plugin.api.WorkspaceActionResult
 import org.deltacv.eocvsim.plugin.api.WorkspaceConfigDraft
 import org.deltacv.eocvsim.plugin.api.WorkspaceFileEditorDescriptor
@@ -44,7 +46,7 @@ import org.deltacv.visiongraph.engine.client.response.StringResponse
 import org.deltacv.visiongraph.plugin.gui.eocvsim.dialog.VisionGraphDialogFactory
 import org.deltacv.visiongraph.plugin.previz.EOCVSimEngineImageStreamer
 import org.deltacv.visiongraph.plugin.previz.EOCVSimPrevizSession
-import org.deltacv.visiongraph.plugin.engine.EOCVSimIpcEngine
+import org.deltacv.visiongraph.plugin.VisionGraphProcessRunner
 import org.deltacv.visiongraph.plugin.engine.message.*
 import org.deltacv.visiongraph.plugin.engine.message.response.InputSourcesListResponse
 import org.deltacv.visiongraph.plugin.project.VisionGraphProject
@@ -52,15 +54,9 @@ import org.deltacv.visiongraph.plugin.project.VisionGraphProjectManager
 import org.deltacv.visiongraph.plugin.project.VisionGraphProjectTree
 import org.deltacv.visiongraph.util.toValidIdentifier
 import org.opencv.core.Size
-import java.awt.Image
 import java.io.File
 import java.time.Instant
 import java.util.*
-import javax.imageio.ImageIO
-import javax.swing.Icon
-import javax.swing.ImageIcon
-import javax.swing.JOptionPane
-import javax.swing.SwingUtilities
 
 /**
  * Main entry point for the VisionGraph plugin.
@@ -89,9 +85,6 @@ class VisionGraphPlugin : EOCVSimPlugin() {
     override fun onLoad() {
         visionGraphProjectManager.init()
 
-        eocvSimApi.mainLoopHook.once(this::recoverProjects)
-        VisionGraphProcessRunner.onPaperVisionExitError.once(this::recoverProjects)
-
         VisionGraphProcessRunner.onPaperVisionStart {
             eocvSimApi.mainLoopHook.once {
                 eocvSimApi.pipelineManagerApi.changePipeline(0, force = true)
@@ -103,12 +96,18 @@ class VisionGraphPlugin : EOCVSimPlugin() {
             currentPrevizSession = null
 
             if (eocvSimApi.runtimeMode == EOCVSimApi.RuntimeMode.DESKTOP) {
-                SwingUtilities.invokeLater {
+                eocvSimApi.mainLoopHook.once {
                     runCatching { eocvSimApi.visualizerApi.viewportApi.activate() }
                 }
             }
         }
     }
+
+    private fun currentProjectIdentifier(): String =
+        visionGraphProjectManager.currentProject?.name
+            ?.let { VisionGraphProjectTree.stripGraphExtension(it) }
+            ?.toValidIdentifier()
+            ?: "Mack"
 
     override fun onEnable() {
         registerWorkspaceExtensions()
@@ -173,25 +172,11 @@ class VisionGraphPlugin : EOCVSimPlugin() {
         }
 
         engine.setMessageHandlerOf<PrevizAskNameMessage> {
-            respond(
-                StringResponse(
-                    visionGraphProjectManager.currentProject?.name
-                        ?.let { VisionGraphProjectTree.stripGraphExtension(it) }
-                        ?.toValidIdentifier()
-                        ?: "Mack"
-                )
-            )
+            respond(StringResponse(currentProjectIdentifier()))
         }
 
         engine.setMessageHandlerOf<AskProjectGenClassNameMessage> {
-            respond(
-                StringResponse(
-                    visionGraphProjectManager.currentProject?.name
-                        ?.let { VisionGraphProjectTree.stripGraphExtension(it) }
-                        ?.toValidIdentifier()
-                        ?: "Mack"
-                )
-            )
+            respond(StringResponse(currentProjectIdentifier()))
         }
 
         engine.setMessageHandlerOf<PrevizStartMessage> {
@@ -202,7 +187,7 @@ class VisionGraphPlugin : EOCVSimPlugin() {
 
                     currentPrevizSession?.stopPreviz()
                 }
-                (engine as? EOCVSimIpcEngine)?.clearPrevizTextureBindings(message.previzName)
+                VisionGraphProcessRunner.remoteUiHost.clearPrevizTextureBindings(message.previzName)
 
                 val streamer = EOCVSimEngineImageStreamer(
                     previzNameProvider = { message.previzName },
@@ -210,7 +195,8 @@ class VisionGraphPlugin : EOCVSimPlugin() {
                         message.streamWidth.toDouble(),
                         message.streamHeight.toDouble()
                     ),
-                    engine
+                    engine,
+                    remoteUiHost = VisionGraphProcessRunner.remoteUiHost
                 )
 
                 currentPrevizSession = EOCVSimPrevizSession(
@@ -247,7 +233,7 @@ class VisionGraphPlugin : EOCVSimPlugin() {
                     currentPrevizSession?.stopPreviz()
                     currentPrevizSession = null
                 }
-                (engine as? EOCVSimIpcEngine)?.clearPrevizTextureBindings(message.previzName)
+                VisionGraphProcessRunner.remoteUiHost.clearPrevizTextureBindings(message.previzName)
             }
 
             respond(OkResponse())
@@ -268,13 +254,6 @@ class VisionGraphPlugin : EOCVSimPlugin() {
 
         visionGraphProjectManager.refresh()
     }
-
-    private fun loadVisionGraphIcon(): Icon? = runCatching {
-        VisionGraphPlugin::class.java.getResourceAsStream("/ico/ico_ezv.png")?.use { stream ->
-            val img = ImageIO.read(stream) ?: return@use null
-            ImageIcon(img.getScaledInstance(24, 24, Image.SCALE_SMOOTH))
-        }
-    }.getOrNull()
 
     private fun registerWorkspaceExtensions() {
         eocvSimApi.workspaceApi.registerConfigSchema(
@@ -321,7 +300,7 @@ class VisionGraphPlugin : EOCVSimPlugin() {
             override val id = "visiongraph"
             override val name = "VisionGraph"
             override val description = "Visual node-based OpenCV pipeline project (no Java setup required)"
-            override val icon: Icon? = loadVisionGraphIcon()
+            override val apiIcon = ApiIcon.GRAPH
 
             override fun extractTo(targetFs: SandboxFileSystem, config: WorkspaceConfigDraft): Boolean {
                 config.javaCompilationEnabled = false
@@ -448,36 +427,6 @@ class VisionGraphPlugin : EOCVSimPlugin() {
         currentPrevizSession = null
 
         visionGraphProjectManager.closeCurrentProject()
-    }
-
-    internal fun checkRecoveryOnMainLoop() {
-        eocvSimApi.mainLoopHook.once(this::recoverProjects)
-    }
-
-    private fun recoverProjects() {
-        if (eocvSimApi.runtimeMode != EOCVSimApi.RuntimeMode.DESKTOP) return
-        val frame = runCatching { eocvSimApi.visualizerApi.frame }.getOrNull() ?: return
-        if (visionGraphProjectManager.recoveredProjects.isNotEmpty()) {
-            VisionGraphDialogFactory.displayProjectRecoveryDialog(
-                frame, visionGraphProjectManager.recoveredProjects
-            ) {
-                for (recoveredProject in it) {
-                    visionGraphProjectManager.recoverProject(recoveredProject)
-                }
-
-                if (it.isNotEmpty()) {
-                    JOptionPane.showMessageDialog(
-                        frame,
-                        "Successfully recovered ${it.size} unsaved project(s)",
-                        "VisionGraph Project Recovery",
-                        JOptionPane.INFORMATION_MESSAGE
-                    )
-                }
-
-                visionGraphProjectManager.deleteAllRecoveredProjects()
-                visionGraphProjectManager.refresh()
-            }
-        }
     }
 
     private fun tunableFieldOf(field: VirtualField): TunableFieldApi? {
