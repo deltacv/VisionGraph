@@ -165,14 +165,16 @@ class NodeList(
                         var imGuiPushColorCount = 0
 
                         if (drawnNodes.contains(node.id)) {
-                            if (!table.contains(node.id)) {
-                                val nodeSize = ImVec2()
-                                ImNodes.getNodeDimensions(nodeSize, node.id)
+                            val nodeSize = ImVec2()
+                            ImNodes.getNodeDimensions(nodeSize, node.id)
 
+                            if (!table.contains(node.id)) {
                                 table.add(node.id, nodeSize)
                             } else {
-                                val pos = table.getPos(node.id)!!
-                                ImNodes.setNodeScreenSpacePos(node.id, pos.x, pos.y)
+                                table.setSize(node.id, nodeSize)
+                                table.getPos(node.id)?.let { pos ->
+                                    ImNodes.setNodeScreenSpacePos(node.id, pos.x, pos.y)
+                                }
                             }
                         }
 
@@ -383,6 +385,7 @@ class NodeList(
                 ImNodes.editorContextFree(listContext)
             }
             listContext = ImNodes.editorContextCreate()
+            drawnNodes.clear()
 
             isNodesListOpen = true
             restore()

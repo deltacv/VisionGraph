@@ -41,8 +41,32 @@ import org.deltacv.visiongraph.id.Misc
 // why not use it instead?
 //
 // ...i hate this so
-class Table(val maxColumns: Int = 4, val drawCallback: ((Int, ImVec2) -> Unit)? = null) {
+class Table(val maxColumns: Int = Int.MAX_VALUE, val drawCallback: ((Int, ImVec2) -> Unit)? = null) {
 
+    companion object {
+        /**
+         * Computes how many equal-width columns fit within [availableWidth] without
+         * overflowing the widest cell, accounting for horizontal [cellPaddingX] on both sides of each cell.
+         */
+        fun computeColumnCount(
+            cellWidths: Iterable<Float>,
+            cellCount: Int,
+            availableWidth: Float,
+            cellPaddingX: Float,
+            maxColumns: Int = Int.MAX_VALUE
+        ): Int {
+            if (cellCount <= 0) return 0
+            val upperBound = minOf(maxColumns.coerceAtLeast(1), cellCount)
+            if (availableWidth <= 0f) return 1
+
+            val maxCellWidth = cellWidths.maxOrNull() ?: 0f
+            if (maxCellWidth <= 0f) return 1
+
+            val requiredColumnWidth = maxCellWidth + (cellPaddingX.coerceAtLeast(0f) * 2f)
+            val fittingColumns = (availableWidth / requiredColumnWidth).toInt()
+            return fittingColumns.coerceIn(1, upperBound)
+        }
+    }
 
     private val cells = mutableListOf<TableCell>()
 
@@ -64,25 +88,30 @@ class Table(val maxColumns: Int = 4, val drawCallback: ((Int, ImVec2) -> Unit)? 
         cells.find { it.id == id }?.size = size
     }
 
-    /**
-     * Convert the flat list into a 2D structure of rows.
-     */
-    private fun chunkedRows(): List<List<TableCell>> {
-        if (cells.isEmpty()) return emptyList()
-        val columns = minOf(maxColumns, cells.size)
-        return cells.chunked(columns)
+    fun computeColumnCount(availableWidth: Float, cellPaddingX: Float): Int {
+        return computeColumnCount(
+            cellWidths = cells.asSequence().map { it.size.x }.asIterable(),
+            cellCount = cells.size,
+            availableWidth = availableWidth,
+            cellPaddingX = cellPaddingX,
+            maxColumns = maxColumns
+        )
     }
 
     fun draw() {
         if (cells.isEmpty()) return
 
-        val rows = chunkedRows()
-        val columns = minOf(maxColumns, cells.size)
+        val columns = computeColumnCount(
+            availableWidth = ImGui.getContentRegionAvailX(),
+            cellPaddingX = ImGui.getStyle().cellPaddingX
+        )
+        val rows = cells.chunked(columns)
 
         // Clear previous rect cache
         cellRects.clear()
 
-        if (ImGui.beginTable("###$columnsId", columns)) {
+        // Include the column count in the table ID so ImGui cleanly recreates table state on resize.
+        if (ImGui.beginTable("###${columnsId}_$columns", columns)) {
             for (row in rows) {
                 ImGui.tableNextRow()
                 var colIndex = 0
