@@ -242,6 +242,8 @@ mis_welcome4,"If you are new, make sure to click on the 'Guided Tour' button bel
 mis_welcome5,Made with <3 by the deltacv team. Have fun!,Hecho con <3 por el equipo de deltacv. Buena suerte!
 mis_gotit,Got it!,Entendido!
 mis_dontshow_again,Don't Show Again,No Mostrar de Nuevo
+mis_dontshow_project,Hide for This Project,Ocultar en Este Proyecto
+mis_dontshow_always,Never Show Again,No Volver a Mostrar
 mis_next,Next,Siguiente
 mis_close,Close,Cerrar
 mis_cancel,Cancel,Cancelar

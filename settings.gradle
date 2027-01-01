@@ -1,10 +1,63 @@
 pluginManagement {
     repositories {
         mavenCentral()
+        mavenLocal()
         gradlePluginPortal()
 
         maven { url "https://frcmaven.wpi.edu/artifactory/release" }
         maven { url "https://maven.photonvision.org/releases" }
+
+        def gprUser = providers.gradleProperty('gpr.user').orNull ?: System.getenv('GITHUB_ACTOR')
+        def gprKey = providers.gradleProperty('gpr.key').orNull ?: System.getenv('GITHUB_TOKEN')
+        if (gprUser && gprKey) {
+            maven {
+                name = "VisionBenchGitHubPackages"
+                url = uri("https://maven.pkg.github.com/deltacv/VisionBench")
+                credentials {
+                    username = gprUser
+                    password = gprKey
+                }
+            }
+        }
+    }
+
+    def usePublished = providers.gradleProperty('usePublishedVisionBench').orNull?.toBoolean() ?: false
+    def configuredDir = providers.gradleProperty('visionBenchDir').orNull
+    def localVbDir = [configuredDir, '../VisionBench', '../EOCV-Sim']
+        .findAll { it != null }
+        .collect { file(it) }
+        .find { it.exists() }
+
+    if (!usePublished && localVbDir != null) {
+        includeBuild(new File(localVbDir, 'VisionBenchGradlePlugin'))
+    } else {
+        def pluginVersion = providers.gradleProperty('eocvsim_version').orNull ?: '2027.1.0-dev-3'
+        resolutionStrategy {
+            eachPlugin {
+                if (requested.id.id == 'org.deltacv.visionbench.gradleplugin') {
+                    useModule("org.deltacv.visionbench:visionbenchgradleplugin:${requested.version ?: pluginVersion}")
+                }
+            }
+        }
+    }
+}
+
+def usePublishedVisionBench = providers.gradleProperty('usePublishedVisionBench').orNull?.toBoolean() ?: false
+def configuredVisionBenchDir = providers.gradleProperty('visionBenchDir').orNull
+def visionBenchDir = [configuredVisionBenchDir, '../VisionBench', '../EOCV-Sim']
+    .findAll { it != null }
+    .collect { file(it) }
+    .find { it.exists() }
+
+if (!usePublishedVisionBench && visionBenchDir != null) {
+    includeBuild(visionBenchDir) {
+        dependencySubstitution {
+            substitute module('org.deltacv.visionbench:common') using project(':Common')
+            substitute module('org.deltacv.visionbench:vision') using project(':FtcVision')
+            substitute module('org.deltacv.VisionBench:VisionBenchCore') using project(':VisionBenchCore')
+            substitute module('org.deltacv.VisionBench:VisionBenchDesktop') using project(':VisionBenchDesktop')
+            substitute module('org.deltacv.VisionBench:VisionBenchServer') using project(':VisionBenchServer')
+        }
     }
 }
 

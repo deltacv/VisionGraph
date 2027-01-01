@@ -24,7 +24,7 @@ jobs:
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.JRELEASER_MAVENCENTRAL_PASSWORD }}
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.JRELEASER_GPG_PASSPHRASE }}
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.JRELEASER_GPG_SECRET_KEY }}
-          PLUGINSIGNING_PRIVATE: ${{ secrets.DELTACV_PLUGINSIGNING_PRIVATE }}
+          VISIONBENCH_PLUGIN_SIGNING_KEY: ${{ secrets.DELTACV_PLUGINSIGNING_PRIVATE }}
         run: |
           ./gradlew -Penv=release :Shared:publishToMavenCentral :VisionGraph:publishToMavenCentral :LwjglCore:publishToMavenCentral :VisionBenchPlugin:publishToMavenCentral --no-configuration-cache -x test -x :VisionBenchPlugin:shadowJar
 

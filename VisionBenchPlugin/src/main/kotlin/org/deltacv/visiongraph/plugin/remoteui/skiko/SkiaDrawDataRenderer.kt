@@ -43,6 +43,14 @@ internal class SkiaDrawDataRenderer(
     private var currentFrame: FramePacket? = null
     private val paint = Paint().apply { isAntiAlias = false }
 
+    @Volatile
+    var lastDisplaySizeX: Float = 0f
+        private set
+
+    @Volatile
+    var lastDisplaySizeY: Float = 0f
+        private set
+
     private var vtxX = FloatArray(4096)
     private var vtxY = FloatArray(4096)
     private var vtxU = FloatArray(4096)
@@ -85,6 +93,9 @@ internal class SkiaDrawDataRenderer(
         val listsCount = BinaryFrameHeader.readIntBE(packet, pos); pos += 4
 
         if (displaySizeX <= 0f || displaySizeY <= 0f) return frameId
+
+        lastDisplaySizeX = displaySizeX
+        lastDisplaySizeY = displaySizeY
 
         canvas.save()
         canvas.scale(canvasWidth / displaySizeX, canvasHeight / displaySizeY)

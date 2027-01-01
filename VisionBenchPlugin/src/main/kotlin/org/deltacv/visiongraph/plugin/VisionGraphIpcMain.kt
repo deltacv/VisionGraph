@@ -157,6 +157,7 @@ class VisionGraphIpcMain : Callable<Int?> {
                 onProjectSwitchedWakeup?.invoke()
             }
         }
+        onProjectSwitchedWakeup?.invoke()
     }
 
     private fun configureVisionGraph(visionGraph: VisionGraph, bridge: EOCVSimIpcEngineBridge) {
@@ -189,6 +190,16 @@ class VisionGraphIpcMain : Callable<Int?> {
                     if (encoded == baselineJson) return@once
                     visionGraph.engineClient.sendMessage(
                         EditorChangeMessage(encoded)
+                    )
+                }
+            }
+
+            visionGraph.onSaveProjectRequested {
+                visionGraph.onUpdate.once {
+                    val encoded = JsonCodec().encodeToJsonElement(PaperVisionProject.from(visionGraph))
+                    baselineJson = encoded
+                    visionGraph.engineClient.sendMessage(
+                        SaveCurrentProjectMessage(encoded)
                     )
                 }
             }

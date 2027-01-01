@@ -48,7 +48,8 @@ class IntroModalWindow(
 
     override val modal = ModalMode.Modal(closeOnOutsideClick = false)
 
-    val onDontShowAgain = PaperEventHandler("IntroModalWindow-OnDontShowAgain")
+    val onDontShowAgainProject = PaperEventHandler("IntroModalWindow-OnDontShowAgainProject")
+    val onDontShowAgainAlways = PaperEventHandler("IntroModalWindow-OnDontShowAgainAlways")
 
     var choosingLanguage = chooseLanguage
 
@@ -118,8 +119,12 @@ class IntroModalWindow(
                     button(Text("mis_gotit", monoFont, buttonFontSize)) {
                         delete()
                     }
-                    button(Text("mis_dontshow_again", monoFont, buttonFontSize)) {
-                        onDontShowAgain.run()
+                    button(Text("mis_dontshow_project", monoFont, buttonFontSize)) {
+                        onDontShowAgainProject.run()
+                        delete()
+                    }
+                    button(Text("mis_dontshow_always", monoFont, buttonFontSize)) {
+                        onDontShowAgainAlways.run()
                         delete()
                     }
                     button(Text("mis_guidedtour", monoFont, buttonFontSize)) {

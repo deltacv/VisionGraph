@@ -23,7 +23,8 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class PaperVisionConfig(
     val lang: String = "en",
-    val shouldAskForLang: Boolean = true
+    val shouldAskForLang: Boolean = true,
+    val showWelcome: Boolean = true
 )
 
 abstract class PlatformConfigManager {

@@ -54,22 +54,54 @@ class InputSourceWindow(
     private val fontAwesome = Font.find("font-awesome")
     private val fontAwesomeBig = Font.find("font-awesome", 52f)
 
-    init {
-        client.sendMessage(GetInputSourcesMessage().onResponseWith<InputSourcesListResponse> {
-            inputSources = it.sources
+    private var hasReceivedSources = false
 
-            client.sendMessage(GetCurrentInputSourceMessage().onResponseWith<StringResponse> { currentSourceResponse ->
-                currentInputSource = currentSourceResponse.value
-            })
-        })
+    init {
+        // Fallback handler so a response arriving after the 5s message TTL is still applied
+        client.setResponseHandlerOf<InputSourcesListResponse> {
+            applyInputSources(it.sources)
+        }
+
+        requestInputSources(retriesRemaining = 2)
 
         client.sendMessage(InputSourceListChangeListenerMessage().onResponseWith<InputSourcesListResponse> {
-            inputSources = it.sources
+            applyInputSources(it.sources)
         }) // subscribe to input source list changes
 
         onDraw.once {
             initialPosition = ImVec2(position.x, position.y)
         }
+    }
+
+    private fun applyInputSources(sources: Array<IpcInputSourceData>) {
+        hasReceivedSources = true
+        inputSources = sources
+
+        if (currentInputSource == null) {
+            requestCurrentInputSource()
+        }
+    }
+
+    private fun requestCurrentInputSource() {
+        client.sendMessage(GetCurrentInputSourceMessage().onResponseWith<StringResponse> { currentSourceResponse ->
+            currentInputSource = currentSourceResponse.value
+            previousInputSource = currentSourceResponse.value
+        })
+    }
+
+    private fun requestInputSources(retriesRemaining: Int) {
+        val message = GetInputSourcesMessage().onResponseWith<InputSourcesListResponse> {
+            applyInputSources(it.sources)
+        }
+        if (retriesRemaining > 0) {
+            message.onTimeout(4500L) {
+                if (!hasReceivedSources) {
+                    requestInputSources(retriesRemaining - 1)
+                }
+            }
+        }
+        client.sendMessage(message)
+        requestCurrentInputSource()
     }
 
     override fun drawContents() {

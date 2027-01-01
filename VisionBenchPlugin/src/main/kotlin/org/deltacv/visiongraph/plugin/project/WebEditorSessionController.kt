@@ -21,13 +21,16 @@ package org.deltacv.visiongraph.plugin.project
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import org.deltacv.common.util.loggerForThis
+import org.deltacv.eocvsim.plugin.api.CanvasEditorOpenResult
 import org.deltacv.eocvsim.plugin.api.EOCVSimApi
 import org.deltacv.eocvsim.plugin.api.PluginProxyHandle
 import org.deltacv.eocvsim.plugin.api.PluginProxyTarget
+import org.deltacv.eocvsim.plugin.api.WebEditorOpenResult
 import org.deltacv.eocvsim.plugin.api.WorkspaceActionResult
 import org.deltacv.visiongraph.plugin.VisionGraphProcessRunner
 import org.deltacv.visiongraph.plugin.engine.message.response.SwitchProjectResponse
 import org.deltacv.visiongraph.plugin.remoteui.browser.BrowserUiFrontend
+import org.deltacv.visiongraph.plugin.remoteui.skiko.VisionGraphSkikoCanvasRenderer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -82,12 +85,12 @@ internal class WebEditorSessionController(
         return currentRelativePath() == normalized && currentProjectDirty
     }
 
-    fun openByRelativePath(relativePath: String): WorkspaceActionResult {
+    @Volatile
+    private var activeDesktopRenderer: VisionGraphSkikoCanvasRenderer? = null
+
+    fun openWebByRelativePath(relativePath: String): WebEditorOpenResult {
         if (eocvSim.runtimeMode != EOCVSimApi.RuntimeMode.SERVER) {
-            return WorkspaceActionResult(
-                success = false,
-                message = "Inline web editor is only available in server mode."
-            )
+            return WebEditorOpenResult.Failed("Inline web editor is only available in server mode.")
         }
         val normalized = normalizePath(relativePath)
 
@@ -95,12 +98,11 @@ internal class WebEditorSessionController(
             val currentRel = currentRelativePath()
             val existingDir = activeWebProxyDir
             if (manager.isProjectOpen.get() && VisionGraphProcessRunner.isRunning && currentRel == normalized && existingDir != null) {
-                return WorkspaceActionResult(success = true, openUrl = existingDir, refreshWorkspace = false)
+                return WebEditorOpenResult.Ready(basePath = existingDir)
             }
 
-            val targetNode = manager.findProjectByRelativePath(normalized) ?: return WorkspaceActionResult(
-                success = false,
-                message = "VisionGraph file not found in project: $normalized"
+            val targetNode = manager.findProjectByRelativePath(normalized) ?: return WebEditorOpenResult.Failed(
+                "VisionGraph file not found in project: $normalized"
             )
 
             // Daemon already running: hot-swap the active project in-place instead of restarting the JVM
@@ -111,16 +113,11 @@ internal class WebEditorSessionController(
                     activeRelativePath = normalized
                     clearDirtyAndUnsaved()
                     VisionGraphProcessRunner.paperVisionEngine.sendResponse(SwitchProjectResponse(decoded.data))
-                    WorkspaceActionResult(
-                        success = true,
-                        openUrl = existingDir,
-                        refreshWorkspace = false
-                    )
+                    WebEditorOpenResult.Ready(basePath = existingDir)
                 } catch (t: Throwable) {
                     logger.error("Failed to switch VisionGraph daemon project to $normalized", t)
-                    WorkspaceActionResult(
-                        success = false,
-                        message = "Failed to switch VisionGraph project: ${t.message ?: t.javaClass.simpleName}"
+                    WebEditorOpenResult.Failed(
+                        "Failed to switch VisionGraph project: ${t.message ?: t.javaClass.simpleName}"
                     )
                 }
             }
@@ -130,10 +127,7 @@ internal class WebEditorSessionController(
             }
 
             if (!manager.isProjectOpen.compareAndSet(false, true)) {
-                return WorkspaceActionResult(
-                    success = false,
-                    message = "VisionGraph editor is busy."
-                )
+                return WebEditorOpenResult.Failed("VisionGraph editor is busy.")
             }
 
             return try {
@@ -141,21 +135,101 @@ internal class WebEditorSessionController(
                 manager.setActiveProjectState(targetNode, decoded)
                 activeRelativePath = normalized
                 openWithServerWebProxy()
-                WorkspaceActionResult(
-                    success = true,
-                    openUrl = activeWebProxyDir ?: activeWebProxyBasePath,
-                    refreshWorkspace = false
-                )
+                val basePath = activeWebProxyDir ?: activeWebProxyBasePath
+                    ?: return WebEditorOpenResult.Failed("WebProxy basePath was not initialized")
+                WebEditorOpenResult.Ready(basePath = basePath)
             } catch (t: Throwable) {
                 manager.isProjectOpen.set(false)
                 manager.clearActiveProject()
                 logger.error("Failed to open VisionGraph inline editor for $normalized", t)
-                WorkspaceActionResult(
-                    success = false,
-                    message = "Failed to open VisionGraph editor: ${t.message ?: t.javaClass.simpleName}"
+                WebEditorOpenResult.Failed(
+                    "Failed to open VisionGraph editor: ${t.message ?: t.javaClass.simpleName}"
                 )
             }
         }
+    }
+
+    fun openCanvasByRelativePath(relativePath: String): CanvasEditorOpenResult {
+        if (eocvSim.runtimeMode != EOCVSimApi.RuntimeMode.DESKTOP) {
+            return CanvasEditorOpenResult.Failed("Desktop Skiko canvas editor is only available in desktop mode.")
+        }
+        val normalized = normalizePath(relativePath)
+
+        synchronized(webEditorLock) {
+            val targetNode = manager.findProjectByRelativePath(normalized) ?: return CanvasEditorOpenResult.Failed(
+                "VisionGraph file not found in project: $normalized"
+            )
+
+            return try {
+                val decoded = Json.decodeFromString<VisionGraphProject>(manager.readProjectFile(targetNode))
+                val wasRunning = VisionGraphProcessRunner.isRunning
+                if (wasRunning) {
+                    manager.setActiveProjectState(targetNode, decoded)
+                    activeRelativePath = normalized
+                    clearDirtyAndUnsaved()
+                    val renderer = createDesktopRenderer()
+                    VisionGraphProcessRunner.remoteUiHost.attachFrontend(renderer)
+                    VisionGraphProcessRunner.paperVisionEngine.sendResponse(SwitchProjectResponse(decoded.data))
+                    CanvasEditorOpenResult.Ready(renderer = renderer)
+                } else {
+                    if (!manager.isProjectOpen.compareAndSet(false, true)) {
+                        closeLocked()
+                        if (!manager.isProjectOpen.compareAndSet(false, true)) {
+                            return CanvasEditorOpenResult.Failed("VisionGraph editor is busy.")
+                        }
+                    }
+                    manager.setActiveProjectState(targetNode, decoded)
+                    activeRelativePath = normalized
+                    clearDirtyAndUnsaved()
+                    val renderer = openWithDesktopSkiko()
+                    CanvasEditorOpenResult.Ready(renderer = renderer)
+                }
+            } catch (t: Throwable) {
+                manager.isProjectOpen.set(false)
+                manager.clearActiveProject()
+                logger.error("Failed to open VisionGraph desktop canvas editor for $normalized", t)
+                CanvasEditorOpenResult.Failed(
+                    "Failed to open VisionGraph editor: ${t.message ?: t.javaClass.simpleName}"
+                )
+            }
+        }
+    }
+
+    private fun createDesktopRenderer(): VisionGraphSkikoCanvasRenderer {
+        lateinit var renderer: VisionGraphSkikoCanvasRenderer
+        renderer = VisionGraphSkikoCanvasRenderer(
+            onDetachCallback = {
+                synchronized(webEditorLock) {
+                    if (activeDesktopRenderer === renderer) {
+                        activeDesktopRenderer = null
+                        VisionGraphProcessRunner.remoteUiHost.attachFrontend(null)
+                    }
+                }
+            }
+        )
+        activeDesktopRenderer = renderer
+        return renderer
+    }
+
+    private fun openWithDesktopSkiko(): VisionGraphSkikoCanvasRenderer {
+        val renderer = createDesktopRenderer()
+        intentionalWebStop = false
+        consecutiveCrashRestarts = 0
+        VisionGraphProcessRunner.remoteUiHost.attachFrontend(renderer)
+
+        VisionGraphProcessRunner.onPaperVisionExit.once {
+            synchronized(webEditorLock) {
+                manager.isProjectOpen.set(false)
+                activeDesktopRenderer = null
+                activeRelativePath = null
+                clearDirtyAndUnsaved()
+                VisionGraphProcessRunner.remoteUiHost.attachFrontend(null)
+                manager.clearActiveProject()
+            }
+        }
+
+        VisionGraphProcessRunner.execPaperVision(classpath, remoteUi = true, hosted = true)
+        return renderer
     }
 
     fun saveCurrent(relativePath: String): WorkspaceActionResult {
@@ -199,6 +273,17 @@ internal class WebEditorSessionController(
                 activeRelativePath = null
                 manager.clearActiveProject()
             }
+        }
+    }
+
+    fun hasActiveSession(): Boolean = synchronized(webEditorLock) {
+        currentRelativePath() != null
+    }
+
+    fun forceClose() {
+        synchronized(webEditorLock) {
+            closeLocked()
+            activeRelativePath = null
         }
     }
 

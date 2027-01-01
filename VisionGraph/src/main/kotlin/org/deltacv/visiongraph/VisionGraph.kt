@@ -238,11 +238,13 @@ class VisionGraph(
         window.maximized = true
 
         onUpdate.once {
-            if (setup.showWelcomeWindow) {
-                showWelcome()
-            } else {
-                onDeserialization {
-                    if (nodeEditor.flags.getOrElse("showWelcome") { true }) showWelcome()
+            if (setup.config.data.showWelcome) {
+                if (setup.showWelcomeWindow) {
+                    showWelcome()
+                } else {
+                    onDeserialization {
+                        if (nodeEditor.flags.getOrElse("showWelcome") { true }) showWelcome()
+                    }
                 }
             }
             window.requestFocus()
@@ -288,13 +290,25 @@ class VisionGraph(
         currentLanguage = Language("/lang_pv.csv", langCode).apply { makeThreadTr() }
     }
 
+    val onSaveProjectRequested = PaperEventHandler("VisionGraph-OnSaveProjectRequested")
+
+    fun requestSaveProject() {
+        onSaveProjectRequested.run()
+    }
+
     fun showWelcome(askLanguage: Boolean = setup.config.data.shouldAskForLang) {
         IntroModalWindow(
             nodeEditor, chooseLanguage = askLanguage
         ).apply {
-            onDontShowAgain {
+            onDontShowAgainProject {
                 nodeEditor.flags["showWelcome"] = false
-                logger.info("showWelcome = ${nodeEditor.flags["showWelcome"]}")
+                logger.info("showWelcome (project) = ${nodeEditor.flags["showWelcome"]}")
+                requestSaveProject()
+            }
+            onDontShowAgainAlways {
+                nodeEditor.flags["showWelcome"] = false
+                config.save(config.data.copy(showWelcome = false))
+                logger.info("showWelcome (global) = false")
             }
         }.enable()
     }

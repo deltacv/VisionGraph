@@ -23,7 +23,9 @@ import com.github.serivesmejia.eocvsim.util.JavaProcess.SLF4JIOReceiver
 import com.github.serivesmejia.eocvsim.util.SysUtil
 import org.deltacv.common.util.loggerForThis
 import org.deltacv.visiongraph.plugin.VisionGraphIpcMain
+import org.deltacv.eocvsim.plugin.api.CanvasEditorOpenResult
 import org.deltacv.eocvsim.plugin.api.EOCVSimApi
+import org.deltacv.eocvsim.plugin.api.WebEditorOpenResult
 import org.deltacv.eocvsim.plugin.api.PipelineManagerApi
 import org.deltacv.eocvsim.plugin.api.RecoveryEntry
 import org.deltacv.eocvsim.plugin.api.WorkspaceActionResult
@@ -165,20 +167,44 @@ class VisionGraphProjectManager(
 
         // Prevent switching/closing the active VisionBench project while VisionGraph editor is open
         eocvSim.workspaceApi.registerCloseGuard(WorkspaceCloseGuard { _ ->
-            if (VisionGraphProcessRunner.isRunning) {
-                if (eocvSim.runtimeMode == EOCVSimApi.RuntimeMode.DESKTOP) {
-                    SwingUtilities.invokeLater {
-                        JOptionPane.showMessageDialog(
-                            eocvSim.visualizerApi.frame,
-                            "Please save and close the active VisionGraph editor window before switching or closing the project.",
-                            "VisionGraph Editor Running",
-                            JOptionPane.WARNING_MESSAGE
-                        )
-                    }
-                }
-                false
+            val hasActiveEditor = webEditorController.hasActiveSession() ||
+                (VisionGraphProcessRunner.isRunning && isProjectOpen.get())
+
+            if (!hasActiveEditor) {
+                return@WorkspaceCloseGuard true
+            }
+
+            if (eocvSim.runtimeMode != EOCVSimApi.RuntimeMode.DESKTOP) {
+                return@WorkspaceCloseGuard false
+            }
+
+            var forceCloseConfirmed = false
+            val showPrompt = {
+                val options = arrayOf("Force Close", "Cancel")
+                val choice = JOptionPane.showOptionDialog(
+                    eocvSim.visualizerApi.frame,
+                    "A VisionGraph editor session is still active.\nDo you want to force close it and continue?",
+                    "VisionGraph Editor Running",
+                    JOptionPane.YES_NO_OPTION,
+                    JOptionPane.WARNING_MESSAGE,
+                    null,
+                    options,
+                    options[1]
+                )
+                forceCloseConfirmed = (choice == JOptionPane.YES_OPTION)
+            }
+
+            if (SwingUtilities.isEventDispatchThread()) {
+                showPrompt()
             } else {
+                SwingUtilities.invokeAndWait(showPrompt)
+            }
+
+            if (forceCloseConfirmed) {
+                webEditorController.forceClose()
                 true
+            } else {
+                false
             }
         })
 
@@ -560,6 +586,7 @@ class VisionGraphProjectManager(
 
     internal fun clearActiveProject() {
         currentProject = null
+        isProjectOpen.set(false)
     }
 
     internal fun findProjectByRelativePath(normalizedRelPath: String): VisionGraphProjectTree.TreeNode.Project? {
@@ -586,7 +613,7 @@ class VisionGraphProjectManager(
 
         if (eocvSim.runtimeMode == EOCVSimApi.RuntimeMode.SERVER) {
             val rel = findProjectPath(project)?.toString()?.replace('\\', '/')?.trimStart('/') ?: "${project.name}.paperproj"
-            webEditorController.openByRelativePath(rel)
+            webEditorController.openWebByRelativePath(rel)
             return
         }
 
@@ -613,29 +640,26 @@ class VisionGraphProjectManager(
     }
 
     fun openGraphAction(graphNode: VisionGraphProjectTree.TreeNode.Project): WorkspaceActionResult {
-        return when (eocvSim.runtimeMode) {
-            EOCVSimApi.RuntimeMode.HEADLESS -> WorkspaceActionResult(
+        if (eocvSim.runtimeMode == EOCVSimApi.RuntimeMode.HEADLESS) {
+            return WorkspaceActionResult(
                 success = false,
                 message = "VisionGraph visual editor is not available in headless CLI mode."
             )
-            EOCVSimApi.RuntimeMode.DESKTOP -> {
-                requestOpenProject(graphNode)
-                WorkspaceActionResult(success = true, refreshWorkspace = false)
-            }
-            EOCVSimApi.RuntimeMode.SERVER -> {
-                val rel = findProjectPath(graphNode)?.toString()?.replace('\\', '/')?.trimStart('/')
-                    ?: "${graphNode.name}.paperproj"
-                WorkspaceActionResult(
-                    success = true,
-                    openUrl = "#code:$rel",
-                    refreshWorkspace = false
-                )
-            }
         }
+        val rel = findProjectPath(graphNode)?.toString()?.replace('\\', '/')?.trimStart('/')
+            ?: "${graphNode.name}.paperproj"
+        return WorkspaceActionResult(
+            success = true,
+            openUrl = "#code:$rel",
+            refreshWorkspace = false
+        )
     }
 
-    fun openGraphByRelativePath(relativePath: String): WorkspaceActionResult =
-        webEditorController.openByRelativePath(relativePath)
+    fun openGraphWebByRelativePath(relativePath: String): WebEditorOpenResult =
+        webEditorController.openWebByRelativePath(relativePath)
+
+    fun openGraphCanvasByRelativePath(relativePath: String): CanvasEditorOpenResult =
+        webEditorController.openCanvasByRelativePath(relativePath)
 
     fun saveCurrentWebEditor(relativePath: String): WorkspaceActionResult =
         webEditorController.saveCurrent(relativePath)
@@ -1028,7 +1052,7 @@ class VisionGraphProjectManager(
                     clazz,
                     PipelineManagerApi.PipelineActionDescriptor(
                         label = "Edit Graph",
-                        apiIcon = org.deltacv.eocvsim.plugin.api.ApiIcon.EDIT,
+                        apiIcon = org.deltacv.eocvsim.plugin.api.ApiIcon.GRAPH,
                         tooltip = "Open ${graphNode.name} in the VisionGraph node editor",
                         onSubmit = { _ -> openGraphAction(graphNode) }
                     )

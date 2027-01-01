@@ -5,6 +5,16 @@ plugins {
     id 'com.gradleup.shadow' version '8.3.5'
     id 'signing'
     id "com.vanniktech.maven.publish"
+    id 'org.deltacv.visionbench.gradleplugin'
+}
+
+visionBench {
+    version = eocvsim_version
+    pluginJar tasks.named('shadowJar')
+
+    signing {
+        authority = 'deltacv'
+    }
 }
 
 java {
@@ -17,7 +27,12 @@ components.java {
     tasks.named("shadowJar").configure {
         // only run shadowJar when explicitly specified by the user
         // check if user invoked gradle with :shadowJar
-        enabled = project.gradle.startParameter.taskNames.any { it == "shadowJar" || it.endsWith(":shadowJar") }
+        enabled = project.gradle.startParameter.taskNames.any {
+            it == "shadowJar" ||
+            it.endsWith(":shadowJar") ||
+            it.contains("runVisionBench") ||
+            it.contains("signPlugin")
+        }
         archiveFileName = "VisionGraphPlugin-${project.version}-all.jar"
     }
 
@@ -53,52 +68,10 @@ configurations {
         // VisionBench host provides log4j-slf4j2-impl; exclude logback-classic to avoid duplicate SLF4J providers
         exclude group: 'ch.qos.logback', module: 'logback-classic'
     }
-    signingTool {
-        canBeConsumed = false
-        canBeResolved = true
-    }
-}
-
-tasks.register('signPlugin', JavaExec) {
-    def signingKey = System.getenv('PLUGINSIGNING_PRIVATE') ?: findProperty('pluginSigningPrivate')
-    if (!signingKey) {
-        enabled = false
-    }
-
-    def jarTask = tasks.named('jar', Jar).get()
-    def shadowJarTask = tasks.named('shadowJar').get()
-
-    dependsOn jarTask
-    if (shadowJarTask.enabled) {
-        dependsOn shadowJarTask
-    }
-
-    classpath = files(configurations.signingTool)
-    mainClass = 'org.deltacv.eocvsim.plugin.security.PluginSigningTool'
-    javaLauncher.set(javaToolchains.launcherFor {
-        languageVersion = JavaLanguageVersion.of(25)
-    }.get())
-
-    doFirst {
-        def pluginJar = shadowJarTask.enabled ? shadowJarTask.archiveFile.get().asFile : jarTask.archiveFile.get().asFile
-        args = [
-                "--plugin=${pluginJar}",
-                '--authority=deltacv',
-                "--key=${signingKey}"
-        ]
-        println("Signing plugin. Using tool classpath: ${configurations.signingTool.asPath} and plugin jar: ${pluginJar}")
-    }
 }
 
 tasks.named("processResources").configure {
     dependsOn generatePluginToml
-}
-
-// Maven metadata task should depend on signPlugin if it exists
-tasks.configureEach {
-    if (name == "generateMetadataFileForMavenPublication") {
-        dependsOn signPlugin
-    }
 }
 
 shadowJar {
@@ -147,9 +120,7 @@ dependencies {
     implementation "org.jetbrains.kotlinx:kotlinx-serialization-json:$kotlinx_serialization_version"
     implementation "com.google.code.gson:gson:$gson_version" // TODO: we'll get rid of it soon enough
 
-    compileOnly("org.deltacv.visionbench:common:$eocvsim_version") { transitive = false }
-    signingTool("org.deltacv.visionbench:common:$eocvsim_version")
-    compileOnly("org.deltacv.visionbench:vision:$eocvsim_version") { transitive = false }
+    compileOnly visionBench.deps.all()
 
     // WPILib 2027 OpenCV (replaces org.openpnp:opencv:4.9.0-0)
     compileOnly "org.wpilib.thirdparty.opencv:opencv-java:2027-4.13.0-3"

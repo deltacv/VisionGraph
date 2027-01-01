@@ -23,6 +23,7 @@ import kotlinx.serialization.json.JsonObject
 import org.deltacv.eocvsim.plugin.EOCVSimPlugin
 import org.deltacv.eocvsim.plugin.api.EOCVSimApi
 import org.deltacv.eocvsim.plugin.api.ApiIcon
+import org.deltacv.eocvsim.plugin.api.CanvasEditorOpenResult
 import org.deltacv.eocvsim.plugin.api.ConfigFieldSchema
 import org.deltacv.eocvsim.plugin.api.ConfigFieldType
 import org.deltacv.eocvsim.plugin.api.ConfigPathPickerMode
@@ -162,11 +163,13 @@ class VisionGraphPlugin : EOCVSimPlugin() {
         }
 
         engine.setMessageHandlerOf<InputSourceListChangeListenerMessage> {
-            val currentSourceAmount = eocvSimApi.inputSourceManagerApi.allSources.size
+            var lastSources = inputSourcesToData().toList()
 
             eocvSimApi.mainLoopHook {
-                if (eocvSimApi.inputSourceManagerApi.allSources.size > currentSourceAmount) {
-                    respond(InputSourcesListResponse(inputSourcesToData()))
+                val currentSources = inputSourcesToData().toList()
+                if (currentSources != lastSources) {
+                    lastSources = currentSources
+                    respond(InputSourcesListResponse(currentSources.toTypedArray()))
                 }
             }
         }
@@ -278,8 +281,11 @@ class VisionGraphPlugin : EOCVSimPlugin() {
                 id = "visiongraph.paperproj",
                 label = "VisionGraph",
                 extensions = listOf("paperproj"),
-                onOpen = { relativePath ->
-                    visionGraphProjectManager.openGraphByRelativePath(relativePath)
+                onOpenWeb = { relativePath ->
+                    visionGraphProjectManager.openGraphWebByRelativePath(relativePath)
+                },
+                onOpenCanvas = { relativePath ->
+                    visionGraphProjectManager.openGraphCanvasByRelativePath(relativePath)
                 },
                 onClose = { relativePath ->
                     visionGraphProjectManager.closeWebEditorIfMatching(relativePath)

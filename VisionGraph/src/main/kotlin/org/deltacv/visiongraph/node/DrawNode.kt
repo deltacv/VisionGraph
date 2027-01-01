@@ -46,6 +46,8 @@ abstract class DrawNode<S: CodeGenSession>(
     private var pinToMouseNewOffset = ImVec2()
 
     private var isFirstDraw = true
+    private var lastReportedGridX = Float.NaN
+    private var lastReportedGridY = Float.NaN
 
     val annotationData by lazy {
         val annotation = this.javaClass.getAnnotation(PaperNode::class.java)
@@ -88,6 +90,17 @@ abstract class DrawNode<S: CodeGenSession>(
         if(isFirstDraw) {
             init()
             isFirstDraw = false
+            lastReportedGridX = gridPosition.x
+            lastReportedGridY = gridPosition.y
+        } else if (isOnEditor && !pinToMouse && !ImGui.isMouseDown(0)) {
+            if (!lastReportedGridX.isNaN() &&
+                (kotlin.math.abs(gridPosition.x - lastReportedGridX) > 0.5f ||
+                    kotlin.math.abs(gridPosition.y - lastReportedGridY) > 0.5f)
+            ) {
+                lastReportedGridX = gridPosition.x
+                lastReportedGridY = gridPosition.y
+                editor.onEditorChange.run()
+            }
         }
 
         ImNodes.popColorStyle()
