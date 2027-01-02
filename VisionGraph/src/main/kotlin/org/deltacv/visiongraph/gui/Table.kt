@@ -98,17 +98,21 @@ class Table(val maxColumns: Int = Int.MAX_VALUE, val drawCallback: ((Int, ImVec2
         )
     }
 
-    fun draw() {
-        if (cells.isEmpty()) return
+    fun draw(visibleIds: Set<Int>? = null) {
+        // Clear previous rect cache so filtered-out cells are not hit-tested
+        cellRects.clear()
+
+        val activeCells = if (visibleIds == null) cells else cells.filter { it.id in visibleIds }
+        if (activeCells.isEmpty()) return
 
         val columns = computeColumnCount(
+            cellWidths = activeCells.asSequence().map { it.size.x }.asIterable(),
+            cellCount = activeCells.size,
             availableWidth = ImGui.getContentRegionAvailX(),
-            cellPaddingX = ImGui.getStyle().cellPaddingX
+            cellPaddingX = ImGui.getStyle().cellPaddingX,
+            maxColumns = maxColumns
         )
-        val rows = cells.chunked(columns)
-
-        // Clear previous rect cache
-        cellRects.clear()
+        val rows = activeCells.chunked(columns)
 
         // Include the column count in the table ID so ImGui cleanly recreates table state on resize.
         if (ImGui.beginTable("###${columnsId}_$columns", columns)) {

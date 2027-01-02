@@ -37,14 +37,16 @@ class PrevizStartMessage(
     val previzName: String,
     val sourceCode: String,
     val streamWidth: Int,
-    val streamHeight: Int
+    val streamHeight: Int,
+    val lineToNodeId: Map<Int, Int> = emptyMap()
 ) : PaperVisionEngineMessageBase()
 
 @Serializable
 @PolymorphicSerializable(PaperVisionEngineMessage::class)
 class PrevizSourceCodeMessage(
     val previzName: String,
-    val sourceCode: String
+    val sourceCode: String,
+    val lineToNodeId: Map<Int, Int> = emptyMap()
 ) : PaperVisionEngineMessageBase()
 
 @Serializable

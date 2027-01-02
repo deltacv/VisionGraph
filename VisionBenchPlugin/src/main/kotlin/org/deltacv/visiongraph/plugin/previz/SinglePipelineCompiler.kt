@@ -35,6 +35,7 @@ object SinglePipelineCompiler {
     fun compilePipeline(pipelineSource: String): Class<out OpenCvPipeline> {
         // Create a SimpleCompiler instance
         val compiler = SimpleCompiler()
+        compiler.setDebuggingInformation(true, true, true)
 
         // Set the source code
         compiler.cook(pipelineSource)

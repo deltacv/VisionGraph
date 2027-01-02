@@ -228,7 +228,7 @@ internal class WebEditorSessionController(
             }
         }
 
-        VisionGraphProcessRunner.execPaperVision(classpath, remoteUi = true, hosted = true)
+        VisionGraphProcessRunner.execPaperVision(classpath, remoteUi = true, hosted = false)
         return renderer
     }
 

@@ -155,7 +155,7 @@ class VisionGraphPlugin : EOCVSimPlugin() {
         engine.setMessageHandlerOf<OpenCreateInputSourceMessage> {
             eocvSimApi.mainLoopHook.once {
                 if (eocvSimApi.runtimeMode == EOCVSimApi.RuntimeMode.DESKTOP) {
-                    eocvSimApi.visualizerApi.dialogFactoryApi.createSourceDialog(message.sourceType.toApi())
+                    eocvSimApi.visualizerApi.dialogFactoryApi.createSourceDialog()
                 }
 
                 respond(OkResponse())
@@ -207,7 +207,8 @@ class VisionGraphPlugin : EOCVSimPlugin() {
                     eocvSimApi,
                     visionGraphProjectManager,
                     streamer,
-                    message.sourceCode
+                    message.sourceCode,
+                    message.lineToNodeId
                 )
 
                 logger.debug("Starting with new source code\n{}", message.sourceCode)
@@ -245,7 +246,7 @@ class VisionGraphPlugin : EOCVSimPlugin() {
         engine.setMessageHandlerOf<PrevizSourceCodeMessage> {
             eocvSimApi.mainLoopHook.once {
                 if (currentPrevizSession?.sessionName == message.previzName) {
-                    currentPrevizSession?.refreshPreviz(message.sourceCode)
+                    currentPrevizSession?.refreshPreviz(message.sourceCode, message.lineToNodeId)
                     logger.debug("Received source code\n{}", message.sourceCode)
 
                     respond(OkResponse())

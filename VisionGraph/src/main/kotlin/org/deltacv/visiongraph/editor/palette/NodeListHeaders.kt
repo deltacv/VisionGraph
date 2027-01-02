@@ -2,6 +2,7 @@ package org.deltacv.visiongraph.editor.palette
 
 import imgui.ImGui
 import imgui.flag.ImGuiCol
+import imgui.flag.ImGuiCond
 import imgui.flag.ImGuiStyleVar
 import imgui.flag.ImGuiTreeNodeFlags
 import imgui.flag.ImGuiWindowFlags
@@ -28,6 +29,8 @@ class Headers(
 
     val categoryTables = mutableMapOf<NodeCategory, Table>()
     val categoryStates = mutableMapOf<NodeCategory, Boolean>()
+
+    var visibleNodeIds: Set<Int>? = null
 
     var currentScroll = 0f
     var nextScroll: Float? = null
@@ -64,46 +67,67 @@ class Headers(
 
         isHeaderHovered = false
 
+        val filterIds = visibleNodeIds
+        val nodesByCategory = nodesSupplier()
+
+        if (filterIds != null && filterIds.isEmpty()) {
+            repeat(5) { ImGui.newLine() }
+            headerFont.push()
+            val message = "No matching nodes"
+            val textWidth = ImGui.calcTextSizeX(message)
+            ImGui.setCursorPosX(((ImGui.getWindowWidth() - textWidth) / 2f).coerceAtLeast(0f))
+            ImGui.textDisabled(message)
+            ImGui.popFont()
+        }
+
         for (category in NodeCategory.entries) {
-            if (nodesSupplier().containsKey(category)) {
-                if (!categoryTables.containsKey(category)) {
-                    categoryTables[category] = Table()
-                }
+            val categoryNodes = nodesByCategory[category] ?: continue
+            if (filterIds != null && categoryNodes.none { it.id in filterIds }) {
+                categoryStates[category] = false
+                continue
+            }
 
-                ImGui.pushStyleColor(ImGuiCol.Header, category.color)
-                ImGui.pushStyleColor(ImGuiCol.HeaderActive, category.colorSelected)
-                ImGui.pushStyleColor(ImGuiCol.HeaderHovered, category.colorSelected)
+            if (!categoryTables.containsKey(category)) {
+                categoryTables[category] = Table()
+            }
 
-                headerFont.push()
+            ImGui.pushStyleColor(ImGuiCol.Header, category.color)
+            ImGui.pushStyleColor(ImGuiCol.HeaderActive, category.colorSelected)
+            ImGui.pushStyleColor(ImGuiCol.HeaderHovered, category.colorSelected)
 
-                val isOpen = ImGui.collapsingHeader(
-                    tr(category.properName), ImGuiTreeNodeFlags.DefaultOpen
-                )
+            headerFont.push()
 
-                ImGui.popFont()
+            if (filterIds != null) {
+                ImGui.setNextItemOpen(true, ImGuiCond.Always)
+            }
 
-                categoryStates[category] = isOpen
+            val isOpen = ImGui.collapsingHeader(
+                tr(category.properName), ImGuiTreeNodeFlags.DefaultOpen
+            )
 
-                ImGui.popStyleColor(3)
+            ImGui.popFont()
 
-                if (ImGui.isItemHovered()) {
-                    isHeaderHovered = true
-                }
+            categoryStates[category] = isOpen
 
-                if (isOpen) {
-                    val table = categoryTables[category]!!
-                    ImGui.newLine()
-                    ImGui.indent(10f)
+            ImGui.popStyleColor(3)
 
-                    ImGui.pushStyleVar(ImGuiStyleVar.CellPadding, 20f, 20f)
+            if (ImGui.isItemHovered()) {
+                isHeaderHovered = true
+            }
 
-                    table.draw()
+            if (isOpen) {
+                val table = categoryTables[category]!!
+                ImGui.newLine()
+                ImGui.indent(10f)
 
-                    ImGui.popStyleVar()
+                ImGui.pushStyleVar(ImGuiStyleVar.CellPadding, 20f, 20f)
 
-                    ImGui.newLine()
-                    ImGui.unindent(10f)
-                }
+                table.draw(filterIds)
+
+                ImGui.popStyleVar()
+
+                ImGui.newLine()
+                ImGui.unindent(10f)
             }
         }
 

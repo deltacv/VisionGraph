@@ -28,12 +28,14 @@ data class Scope(
     val tabsCount: Int = 1,
     val language: Language,
     val importScope: Scope? = null,
-    val isForPreviz: Boolean = false
+    val isForPreviz: Boolean = false,
+    val currentNodeProvider: (() -> Int?)? = null
 ) : CodeGen.ScopeHolder {
 
     override val scope = this
 
     private var builder = StringBuilder()
+    private var openMarkerNodeId: Int? = null
 
     private val usedNames = mutableListOf<String>()
 
@@ -355,10 +357,34 @@ data class Scope(
         builder.append("$tabs$lines")
     }
 
+    private fun syncNodeMarker() {
+        if (!isForPreviz) return
+        val nodeId = currentNodeProvider?.invoke()
+        if (nodeId == openMarkerNodeId) return
+        if (openMarkerNodeId != null) {
+            builder.appendLine("// @vg:node:end:$openMarkerNodeId")
+        }
+        if (nodeId != null) {
+            builder.appendLine("// @vg:node:begin:$nodeId")
+        }
+        openMarkerNodeId = nodeId
+    }
+
+    private fun closeOpenNodeMarker() {
+        if (!isForPreviz) return
+        val open = openMarkerNodeId ?: return
+        if (builder.isNotEmpty() && !builder.endsWith("\n")) {
+            builder.append('\n')
+        }
+        builder.appendLine("// @vg:node:end:$open")
+        openMarkerNodeId = null
+    }
+
     fun newStatement() {
         if(builder.isNotEmpty()) {
             builder.appendLine()
         }
+        syncNodeMarker()
     }
 
     fun separateStatement() {
@@ -379,6 +405,7 @@ data class Scope(
         } else if(!str.endsWith("\n\n")) {
             builder.append("\n")
         }
+        syncNodeMarker()
     }
 
     fun write(str: String) {
@@ -386,11 +413,17 @@ data class Scope(
         builder.append(str)
     }
 
-    fun clear() = builder.clear()
+    fun clear() {
+        builder.clear()
+        openMarkerNodeId = null
+    }
 
     fun get() = importBuilder.build() + builder.toString()
 
-    override fun toString() = get()
+    override fun toString(): String {
+        closeOpenNodeMarker()
+        return get()
+    }
 
     inline operator fun <R> invoke(separate: Boolean = true, crossinline block: ScopeCtx.() -> R): R {
         val result = block(ScopeCtx(this))
@@ -403,8 +436,9 @@ data class Scope(
     }
 
     fun <T> deferred(dependency: Resolvable<T>, separate: Boolean = true, block: ScopeCtx.(T) -> Unit) {
+        val capturedNodeId = currentNodeProvider?.invoke()
         val placeholder = Resolvable.DependentPlaceholder(dependency) { value ->
-            val scope = copy()
+            val scope = copy(currentNodeProvider = { capturedNodeId })
             scope(separate = separate) { block(value) }
             scope.toString()
         }

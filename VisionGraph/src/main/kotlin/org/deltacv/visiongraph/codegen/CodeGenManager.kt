@@ -48,7 +48,13 @@ class CodeGenManager(val visionGraph: VisionGraph) {
         name: String,
         language: Language = JavaLanguage,
         isForPreviz: Boolean = false
-    ): String? {
+    ): String? = buildWithSourceMap(name, language, isForPreviz)?.source
+
+    fun buildWithSourceMap(
+        name: String,
+        language: Language = JavaLanguage,
+        isForPreviz: Boolean = false
+    ): PrevizBuildResult? {
         val placeholders = DenseIdContainer<Resolvable.Placeholder<*>>()
 
         IdContext.local.push(placeholders) // all placeholders created during code gen will be caught here
@@ -128,7 +134,11 @@ class CodeGenManager(val visionGraph: VisionGraph) {
 
         logger.info("-- CodeGen #${codeGen.hashCodeString} OK --")
 
-        return result.trim()
+        return if (isForPreviz) {
+            PrevizSourceMap.extract(result)
+        } else {
+            PrevizBuildResult(result.trim(), emptyMap())
+        }
     }
 
     private fun showError(codeGen: CodeGen, node: Node<*>) {

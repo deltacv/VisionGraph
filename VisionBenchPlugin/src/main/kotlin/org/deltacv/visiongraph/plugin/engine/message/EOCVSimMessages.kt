@@ -50,9 +50,7 @@ class SetInputSourceMessage(
 
 @Serializable
 @PolymorphicSerializable(PaperVisionEngineMessage::class)
-class OpenCreateInputSourceMessage(
-    var sourceType: IpcInputSourceType
-) : PaperVisionEngineMessageBase()
+class OpenCreateInputSourceMessage : PaperVisionEngineMessageBase()
 
 
 

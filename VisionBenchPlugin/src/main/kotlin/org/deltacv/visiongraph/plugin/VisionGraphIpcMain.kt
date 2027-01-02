@@ -51,7 +51,6 @@ import org.deltacv.visiongraph.plugin.engine.message.GetCurrentProjectMessage
 import org.deltacv.visiongraph.plugin.engine.message.SaveCurrentProjectMessage
 import org.deltacv.visiongraph.plugin.engine.message.response.StopPrevizResponse
 import org.deltacv.visiongraph.plugin.engine.message.response.SwitchProjectResponse
-import org.deltacv.visiongraph.plugin.gui.imgui.CloseConfirmWindow
 import org.deltacv.visiongraph.plugin.gui.imgui.InputSourceWindow
 import org.deltacv.visiongraph.platform.browser.BrowserKeys
 import org.deltacv.visiongraph.plugin.remoteui.HeadlessRemoteUiApp
@@ -82,8 +81,6 @@ class VisionGraphIpcMain : Callable<Int?> {
     var codegenManifestPath: String? = null
 
     private lateinit var visionGraph: VisionGraph
-
-    private var userCloseRequestsCount = 0
 
     @Volatile
     private var suppressChangeEvents = false
@@ -142,6 +139,17 @@ class VisionGraphIpcMain : Callable<Int?> {
             val gen = ++loadGeneration
             suppressChangeEvents = true
             baselineJson = null
+
+            // Reset transient UI from the previous project before applying the new one
+            if (visionGraph.nodeEditor.nodeList.isOpen) {
+                visionGraph.nodeEditor.nodeList.closeList()
+            }
+            for (w in visionGraph.windows.inmutable) {
+                if (w.isModal && w.isEnabled) {
+                    w.delete()
+                }
+            }
+
             try {
                 try {
                     JsonCodec().decode(json, PaperVisionProject()).apply(visionGraph)
@@ -162,7 +170,13 @@ class VisionGraphIpcMain : Callable<Int?> {
 
     private fun configureVisionGraph(visionGraph: VisionGraph, bridge: EOCVSimIpcEngineBridge) {
         visionGraph.onInit.once {
+            if (queryProject) {
+                suppressChangeEvents = true
+                baselineJson = null
+            }
             visionGraph.engineClient.setResponseHandlerOf<SwitchProjectResponse> { response ->
+                suppressChangeEvents = true
+                baselineJson = null
                 applyProjectJson(visionGraph, response.json)
                 onProjectSwitchedWakeup?.invoke()
             }
@@ -177,15 +191,17 @@ class VisionGraphIpcMain : Callable<Int?> {
 
         visionGraph.onUpdate.once {
             if (queryProject) {
+                suppressChangeEvents = true
+                baselineJson = null
                 visionGraph.engineClient.sendMessage(GetCurrentProjectMessage().onResponseWith<JsonElementResponse> { response ->
                     applyProjectJson(visionGraph, response.value)
                 })
             }
 
             visionGraph.nodeEditor.onEditorChange {
-                if (suppressChangeEvents) return@onEditorChange
+                if (suppressChangeEvents || baselineJson == null) return@onEditorChange
                 visionGraph.onUpdate.once {
-                    if (suppressChangeEvents) return@once
+                    if (suppressChangeEvents || baselineJson == null) return@once
                     val encoded = JsonCodec().encodeToJsonElement(PaperVisionProject.from(visionGraph))
                     if (encoded == baselineJson) return@once
                     visionGraph.engineClient.sendMessage(
@@ -195,7 +211,9 @@ class VisionGraphIpcMain : Callable<Int?> {
             }
 
             visionGraph.onSaveProjectRequested {
+                if (suppressChangeEvents || baselineJson == null) return@onSaveProjectRequested
                 visionGraph.onUpdate.once {
+                    if (suppressChangeEvents || baselineJson == null) return@once
                     val encoded = JsonCodec().encodeToJsonElement(PaperVisionProject.from(visionGraph))
                     baselineJson = encoded
                     visionGraph.engineClient.sendMessage(
@@ -217,6 +235,7 @@ class VisionGraphIpcMain : Callable<Int?> {
             }
 
             visionGraph.nodeEditor.options[FontAwesomeIcons.Save] = Option("mis_saveproject") {
+                if (suppressChangeEvents || baselineJson == null) return@Option
                 val encoded = JsonCodec().encodeToJsonElement(PaperVisionProject.from(visionGraph))
                 visionGraph.engineClient.sendMessage(
                     SaveCurrentProjectMessage(encoded).onResponseWith<OkResponse> {
@@ -229,53 +248,7 @@ class VisionGraphIpcMain : Callable<Int?> {
                     }
                 )
             }
-
-            visionGraph.window.setCloseListener(::paperVisionUserCloseListener)
         }
-    }
-
-    private fun paperVisionUserCloseListener(): Boolean {
-        userCloseRequestsCount++
-
-        visionGraph.onUpdate.once {
-            openCloseConfirmDialog()
-        }
-
-        return userCloseRequestsCount >= 3
-    }
-
-    private fun openCloseConfirmDialog() {
-        CloseConfirmWindow { action: CloseConfirmWindow.Action ->
-            userCloseRequestsCount = 0
-
-            when (action) {
-                CloseConfirmWindow.Action.YES -> visionGraph.engineClient.sendMessage(
-                    SaveCurrentProjectMessage(
-                        JsonCodec().encodeToJsonElement(PaperVisionProject.from(visionGraph))
-                    ).onResponse { response: PaperVisionEngineMessageResponse? ->
-                        if (response is OkResponse) {
-                            exitProcess(0)
-                        }
-                    }.onTimeout(2000) {
-                        logger.warn("Timeout saving project, exiting anyway")
-                        exitProcess(-1)
-                    }
-                )
-
-                CloseConfirmWindow.Action.NO -> visionGraph.engineClient.sendMessage(
-                    DiscardCurrentRecoveryMessage().onResponse { response ->
-                        if (response is OkResponse) {
-                            exitProcess(0)
-                        }
-                    }.onTimeout(2000) {
-                        logger.warn("Timeout discarding recovery, exiting anyway")
-                        exitProcess(-1)
-                    }
-                )
-
-                else -> {}
-            }
-        }.enable()
     }
 
     companion object {

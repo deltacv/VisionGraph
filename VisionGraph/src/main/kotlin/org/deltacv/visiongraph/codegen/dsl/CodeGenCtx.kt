@@ -74,7 +74,12 @@ class CodeGenCtx(val codeGen: CodeGen) : LanguageCtx(codeGen.language) {
         isStatic: Boolean = false, isFinal: Boolean = false, isOverride: Boolean = true,
         scopeBlock: ScopeCtx.() -> Unit
     ) {
-        val s = Scope(2, codeGen.language)
+        val s = Scope(
+            tabsCount = 2,
+            language = codeGen.language,
+            isForPreviz = codeGen.isForPreviz,
+            currentNodeProvider = { codeGen.currentNodeId }
+        )
         scopeBlock(ScopeCtx(s))
 
         codeGen.classEndScope.method(

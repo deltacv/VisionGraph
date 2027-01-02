@@ -130,7 +130,7 @@ class InputSourceWindow(
         }
 
         if(ImGui.button("Create new input source")) {
-            CreateInputSourceWindow(client, fontAwesomeBig).enable()
+            client.sendMessage(OpenCreateInputSourceMessage())
         }
 
         if(previousInputSource != currentInputSource && currentInputSource != null) {
@@ -138,81 +138,6 @@ class InputSourceWindow(
         }
 
         previousInputSource = currentInputSource
-    }
-}
-
-class CreateInputSourceWindow(
-    val client: PaperVisionEngineClient,
-    val fontAwesome: Font
-) : Window() {
-    companion object {
-        const val SEPARATION_MULTIPLIER = 1.5f
-    }
-
-    override var title = "$[win_createinput_sources]"
-
-    override val windowFlags = flags(
-        ImGuiWindowFlags.AlwaysAutoResize,
-    )
-
-    override val modal = ModalMode.Modal()
-
-    override fun drawContents() {
-        ImGui.pushStyleColor(ImGuiCol.Button, 0)
-
-        fontAwesome.push()
-
-        if(ImGui.button(FontAwesomeIcons.Camera)){
-            client.sendMessage(OpenCreateInputSourceMessage(IpcInputSourceType.CAMERA))
-            delete()
-        }
-        if(ImGui.isItemHovered()) {
-            ImGui.popFont()
-            ImGui.setTooltip(tr("mis_camerasource"))
-            fontAwesome.push()
-        }
-
-        ImGui.sameLine()
-        ImGui.indent(ImGui.getItemRectSizeX() * SEPARATION_MULTIPLIER)
-
-        if(ImGui.button(FontAwesomeIcons.Image)){
-            client.sendMessage(OpenCreateInputSourceMessage(IpcInputSourceType.IMAGE))
-            delete()
-        }
-        if(ImGui.isItemHovered()) {
-            ImGui.popFont()
-            ImGui.setTooltip(tr("mis_imagesource"))
-            fontAwesome.push()
-        }
-
-        ImGui.sameLine()
-        ImGui.indent(ImGui.getItemRectSizeX() * SEPARATION_MULTIPLIER)
-
-        if(ImGui.button(FontAwesomeIcons.Film)){
-            client.sendMessage(OpenCreateInputSourceMessage(IpcInputSourceType.VIDEO))
-            delete()
-        }
-        if(ImGui.isItemHovered()) {
-            ImGui.popFont()
-            ImGui.setTooltip(tr("mis_videosource"))
-            fontAwesome.push()
-        }
-
-        ImGui.sameLine()
-        ImGui.indent(ImGui.getItemRectSizeX() * SEPARATION_MULTIPLIER)
-
-        if(ImGui.button(FontAwesomeIcons.Globe)){
-            client.sendMessage(OpenCreateInputSourceMessage(IpcInputSourceType.HTTP))
-            delete()
-        }
-        if(ImGui.isItemHovered()) {
-            ImGui.popFont()
-            ImGui.setTooltip(tr("mis_httpsource"))
-            fontAwesome.push()
-        }
-
-        ImGui.popFont()
-        ImGui.popStyleColor()
     }
 }
 

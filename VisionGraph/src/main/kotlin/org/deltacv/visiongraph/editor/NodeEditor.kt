@@ -221,12 +221,18 @@ class NodeEditor(val visionGraph: VisionGraph, private val keyManager: KeyManage
             onEditorChange.run()
         }
 
-        PaperEventHandler.batchOnce(GuidedTourWindow.onStart, onNodeInsert, onLink, onEditorPan) {
-            emptyStateWindow.delete()
+        val dismissEmptyState = {
+            if (emptyStateWindow.isEnabled) {
+                emptyStateWindow.delete()
+            }
         }
+        GuidedTourWindow.onStart { dismissEmptyState() }
+        onNodeInsert { dismissEmptyState() }
+        onLink { dismissEmptyState() }
+        onEditorPan { dismissEmptyState() }
 
-        visionGraph.onDeserialization.once {
-            if(hasUserNodes || hasUserLinks) {
+        visionGraph.onDeserialization {
+            if (hasUserNodes || hasUserLinks) {
                 emptyStateWindow.delete()
             } else {
                 emptyStateWindow.enable()
@@ -329,7 +335,11 @@ class NodeEditor(val visionGraph: VisionGraph, private val keyManager: KeyManage
             }
             addShortcut(keys.Escape) {
                 if (nodeList.isOpen) {
-                    nodeList.closeList() // close the list when the escape key is pressed
+                    if (nodeList.isSearchOpen) {
+                        nodeList.closeSearch()
+                    } else {
+                        nodeList.closeList() // close the list when the escape key is pressed
+                    }
                 }
             }
 

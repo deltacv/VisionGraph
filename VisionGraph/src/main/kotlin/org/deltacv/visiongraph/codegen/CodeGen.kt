@@ -40,17 +40,22 @@ class CodeGen(
         val logger by loggerFor<CodeGen>()
     }
 
+    internal val activeNodeStack = ArrayDeque<Int>()
+    val currentNodeId: Int? get() = activeNodeStack.lastOrNull()
+
+    private val nodeProvider: () -> Int? = { currentNodeId }
+
     val importScope = Scope(0, language)
     val importScopePlaceholder = Resolvable.Placeholder(resolveLast = true) {
         importScope
     }
 
-    val classStartScope = Scope(1, language, importScope, isForPreviz)
-    val classEndScope   = Scope(1, language, importScope, isForPreviz)
+    val classStartScope = Scope(1, language, importScope, isForPreviz, nodeProvider)
+    val classEndScope   = Scope(1, language, importScope, isForPreviz, nodeProvider)
 
-    val initScope = Scope(2, language, importScope, isForPreviz)
-    val processFrameScope = Scope(2, language, importScope, isForPreviz)
-    val viewportTappedScope = Scope(2, language, importScope, isForPreviz)
+    val initScope = Scope(2, language, importScope, isForPreviz, nodeProvider)
+    val processFrameScope = Scope(2, language, importScope, isForPreviz, nodeProvider)
+    val viewportTappedScope = Scope(2, language, importScope, isForPreviz, nodeProvider)
 
     val current = Current(this, processFrameScope, isForPreviz)
 

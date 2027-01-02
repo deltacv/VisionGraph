@@ -319,7 +319,7 @@ class EOCVSimEngineImageStreamer(
                 val rectX = ((resW - rectWidth) / 2).coerceAtLeast(0)
                 val rectY = ((resH - rectHeight) / 2).coerceAtLeast(0)
 
-                val resizedImg = matRecycler.takeMatOrNull()
+                val resizedImg = matRecycler.takeMatOrNull() ?: return
 
                 try {
                     resizedImg.create(targetSize, src.type())

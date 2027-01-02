@@ -65,7 +65,7 @@ class ExtractRegionNode : DrawNode<ExtractRegionNode.Session>() {
 
                     separate()
 
-                    val regionRectVar = uniqueVariable("regionRect", regionRect.value.v)
+                    val regionRectVar = uniqueVariable("regionRect", regionRect.value.v, allocateName = true)
                     local(regionRectVar)
 
                     ifCondition(regionRectVar notEqualsTo nullValue) {
@@ -93,7 +93,7 @@ class ExtractRegionNode : DrawNode<ExtractRegionNode.Session>() {
                 current.scope {
                     nameComment()
 
-                    val rectVar = uniqueVariable("roi_rect", regionRect)
+                    val rectVar = uniqueVariable("roi_rect", regionRect, allocateName = true)
                     local(rectVar)
 
                     val roiVar = uniqueVariable("${inputMat.value.v}_roi", inputMat.value.v)

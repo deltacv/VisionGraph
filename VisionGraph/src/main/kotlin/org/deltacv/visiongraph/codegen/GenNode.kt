@@ -20,6 +20,7 @@ package org.deltacv.visiongraph.codegen
 
 import org.deltacv.visiongraph.codegen.build.Scope
 import org.deltacv.visiongraph.codegen.dsl.ScopeCtx
+import org.deltacv.visiongraph.node.Node
 import org.deltacv.visiongraph.util.loggerForThis
 
 interface GenNode<S: CodeGenSession> : PolyglotGenerator<Unit, S> {
@@ -63,9 +64,18 @@ interface GenNode<S: CodeGenSession> : PolyglotGenerator<Unit, S> {
 
                 logger.debug("Generating code for {}", name ?: this)
 
-                codeGen.sessions[this] = genCode(Unit, current)
-
-                codeGen.unmarkBusy(this)
+                val nodeId = (this as? Node<*>)?.id
+                if (codeGen.isForPreviz && nodeId != null) {
+                    codeGen.activeNodeStack.addLast(nodeId)
+                }
+                try {
+                    codeGen.sessions[this] = genCode(Unit, current)
+                } finally {
+                    if (codeGen.isForPreviz && nodeId != null && codeGen.activeNodeStack.isNotEmpty()) {
+                        codeGen.activeNodeStack.removeLast()
+                    }
+                    codeGen.unmarkBusy(this)
+                }
 
                 logger.debug("DONE generating code for {}", name ?: this)
 

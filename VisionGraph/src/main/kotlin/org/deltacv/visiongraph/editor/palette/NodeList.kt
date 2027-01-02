@@ -71,6 +71,12 @@ class NodeList(
     lateinit var headers: Headers
         private set
 
+    private lateinit var searchBar: NodeListSearchBar
+    private var matchingNodeIds: Set<Int>? = null
+
+    val isSearchOpen: Boolean
+        get() = ::searchBar.isInitialized && searchBar.isSearchOpen
+
     private lateinit var listContext: ImNodesEditorContext
 
     private var highlightedNodeClass: KClass<out Node<*>>? = null
@@ -109,6 +115,19 @@ class NodeList(
         IdContext.local.push(listAttributes)
 
         headers = Headers(keyManager) { nodes }
+        searchBar = NodeListSearchBar(
+            onQueryChange = { query ->
+                updateSearchFilter(query)
+                headers.nextScroll = 0f
+            },
+            onSubmit = {
+                addFirstMatchingNode()
+            },
+            onClose = {
+                matchingNodeIds = null
+                headers.visibleNodeIds = null
+            }
+        )
 
         IdContext.local.pop<Node<*>>()
         IdContext.local.pop<Attribute>()
@@ -133,6 +152,15 @@ class NodeList(
             return
         }
 
+        searchBar.handleKeyInput()
+
+        val activeFilterIds = if (searchBar.isSearchOpen && searchBar.queryText.isNotBlank()) {
+            matchingNodeIds
+        } else {
+            null
+        }
+        headers.visibleNodeIds = activeFilterIds
+
         IdContext.local.push(listNodes)
         IdContext.local.push(listAttributes)
 
@@ -155,12 +183,18 @@ class NodeList(
             highlightTimer.reset()
         }
 
+        val drawnThisFrame = HashSet<Int>()
+
         for (category in NodeCategory.entries) {
             if (nodes.containsKey(category)) {
                 val table = headers.categoryTables[category] ?: continue
 
                 if (headers.categoryStates[category] == true) {
                     for (node in nodes[category]!!) {
+                        if (activeFilterIds != null && node.id !in activeFilterIds) {
+                            continue
+                        }
+
                         var imNodesPushColorCount = 0
                         var imGuiPushColorCount = 0
 
@@ -235,9 +269,7 @@ class NodeList(
 
                         node.draw()
 
-                        if (!drawnNodes.contains(node.id)) {
-                            drawnNodes.add(node.id)
-                        }
+                        drawnThisFrame.add(node.id)
 
                         if (highlighted || (highlightedNode != null && highlightedNode != node.id)) {
                             if (node is DrawNode<*>) {
@@ -257,6 +289,8 @@ class NodeList(
         }
 
         ImNodes.endNodeEditor()
+        drawnNodes.clear()
+        drawnNodes.addAll(drawnThisFrame)
         ImGui.popStyleColor()
 
         ImNodes.editorContextResetPanning(0f, 0f)
@@ -302,13 +336,20 @@ class NodeList(
             highlightedNodeClass = null
         }
 
-        if (hoveredNode < 0) {
+        if (searchBar.isSearchOpen && searchBar.hovered) {
+            hoveredNode = -1
+            hoveredNodePos = ImVec2(0f, 0f)
+        }
+
+        if (hoveredNode < 0 && !(searchBar.isSearchOpen && searchBar.hovered)) {
             tableLoop@ for ((category, table) in headers.categoryTables) {
                 if (headers.categoryStates[category] != true) {
                     continue@tableLoop // skip closed categories
                 }
 
                 for ((id, rect) in table.currentRects) {
+                    if (!drawnNodes.contains(id)) continue
+
                     // AABB collision check with any node
                     if (mousePos.x > rect.min.x && mousePos.x < rect.max.x + 6 &&
                         mousePos.y > rect.min.y && mousePos.y < rect.max.y
@@ -327,14 +368,62 @@ class NodeList(
         ImNodes.getStyle().gridSpacing = 32f // back to normal
         ImNodes.popColorStyle()
 
-        visionGraph.nodeEditor.nodeListButton.focus = isNodesListOpen && !isHoveringScrollBar && !isHoldingScrollBar
+        visionGraph.nodeEditor.nodeListButton.focus = isNodesListOpen && !isHoveringScrollBar && !isHoldingScrollBar && !searchBar.isSearchOpen
 
         headers.size = size
 
         IdContext.local.pop<Node<*>>()
         IdContext.local.pop<Attribute>()
 
-        handleClick(!headers.isHeaderHovered)
+        handleClick(!headers.isHeaderHovered && !(searchBar.isSearchOpen && searchBar.hovered))
+    }
+
+    private fun updateSearchFilter(query: String) {
+        if (query.isBlank()) {
+            matchingNodeIds = null
+            headers.visibleNodeIds = null
+            return
+        }
+
+        val matched = HashSet<Int>()
+        val drawnThisFrame = HashSet<Int>()
+
+        for (category in NodeCategory.entries) {
+            val categoryNodes = nodes[category] ?: continue
+            for (node in categoryNodes) {
+                val displayName = if (node is DrawNode<*>) tr(node.annotationData.name) else node::class.simpleName ?: ""
+                val description = node.description?.let { tr(it) }
+                if (NodeListSearchBar.matchesQuery(listOfNotNull(displayName, description), query)) {
+                    matched.add(node.id)
+                }
+            }
+        }
+        matchingNodeIds = matched
+        headers.visibleNodeIds = matched
+    }
+
+    private fun addFirstMatchingNode() {
+        val ids = matchingNodeIds ?: return
+        val drawnThisFrame = HashSet<Int>()
+
+        for (category in NodeCategory.entries) {
+            val categoryNodes = nodes[category] ?: continue
+            val firstMatch = categoryNodes.firstOrNull { it.id in ids } ?: continue
+            val instance = visionGraph.nodeEditor.addNode(firstMatch::class)
+            if (instance is DrawNode<*>) {
+                val viewport = ImGui.getMainViewport()
+                instance.nextNodePosition = ImVec2(viewport.sizeX / 2f, viewport.sizeY / 2f)
+                instance.pinToMouse = true
+            }
+            closeList()
+            return
+        }
+    }
+
+    fun closeSearch() {
+        if (::searchBar.isInitialized && searchBar.isSearchOpen) {
+            searchBar.close()
+        }
     }
 
     private fun handleClick(closeOnClick: Boolean) {
@@ -372,6 +461,9 @@ class NodeList(
     override fun delete() {
         super.delete()
         headers.delete()
+        if (::searchBar.isInitialized) {
+            searchBar.close()
+        }
     }
 
     override fun restore() {

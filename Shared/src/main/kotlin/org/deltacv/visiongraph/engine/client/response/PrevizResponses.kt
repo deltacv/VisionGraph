@@ -28,5 +28,21 @@ class PrevizStatisticsResponse(
     val frameTimeMs: Long
 ) : OkResponse()
 
+@Serializable
+@PolymorphicSerializable(PaperVisionEngineMessageResponse::class)
+class PrevizRuntimeErrorResponse(
+    val previzName: String,
+    val nodeId: Int? = null,
+    val title: String,
+    val summary: String,
+    val stackTrace: String
+) : OkResponse()
+
+@Serializable
+@PolymorphicSerializable(PaperVisionEngineMessageResponse::class)
+class PrevizClearErrorResponse(
+    val previzName: String
+) : OkResponse()
+
 
 

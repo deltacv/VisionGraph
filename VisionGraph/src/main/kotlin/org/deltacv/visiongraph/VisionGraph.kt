@@ -261,7 +261,13 @@ class VisionGraph(
 
         defaultFont.push()
 
-        windows.forEach { it.draw() }
+        val activeWindows = windows.inmutable
+        for (w in activeWindows) {
+            if (!w.isModal) w.draw()
+        }
+        for (w in activeWindows) {
+            if (w.isModal) w.draw()
+        }
         popups.forEach { it.draw() }
         textureProcessorQueues.forEach { it.draw() }
 

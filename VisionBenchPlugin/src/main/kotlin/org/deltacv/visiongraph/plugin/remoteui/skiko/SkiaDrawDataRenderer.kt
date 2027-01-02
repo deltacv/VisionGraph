@@ -41,7 +41,7 @@ internal class SkiaDrawDataRenderer(
 
     private val pendingFrame = AtomicReference<FramePacket?>(null)
     private var currentFrame: FramePacket? = null
-    private val paint = Paint().apply { isAntiAlias = false }
+    private val paint = Paint().apply { isAntiAlias = true }
 
     @Volatile
     var lastDisplaySizeX: Float = 0f
